@@ -30,7 +30,7 @@ import {
 } from "@/services/api";
 import { todayIST } from "@/lib/istDate";
 import { useAuth } from "@/lib/auth";
-import { useCanEditFinance } from "@/lib/financeAccess";
+import { useCanEditFinance, useCanRecordPayment } from "@/lib/financeAccess";
 
 // Record / edit / delete a receipt: Finance and super_admin only (see
 // lib/financeAccess; the API checks finance.manage and
@@ -93,6 +93,7 @@ export default function PaymentsOverviewPage() {
   const [deleting, setDeleting] = useState<PaymentRow | null>(null);
 
   const canEdit = useCanEditFinance();
+  const canRecord = useCanRecordPayment();
 
   useEffect(() => { setPage(1); }, [search, dateFrom, dateTo, mode, dealerId]);
 
@@ -128,7 +129,7 @@ export default function PaymentsOverviewPage() {
       <PageHeader
         title="Payments Overview"
         subtitle="All payments received from dealers"
-        actions={canEdit ? (
+        actions={canRecord ? (
           <Button size="sm" className="h-8" onClick={() => setRecordOpen(true)}>
             <Plus className="h-3.5 w-3.5 mr-1.5" /> Record Payment
           </Button>

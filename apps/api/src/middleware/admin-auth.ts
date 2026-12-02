@@ -179,6 +179,10 @@ const ROLE_PERMISSIONS: Record<string, UserRole[]> = {
   // bypass does not reach it (STRICT_PERMISSIONS). Others read.
   "finance.view":   ["super_admin", "manager", "accountant", "viewer"],
   "finance.manage": ["super_admin", "accountant"],
+  // Recording a dealer payment receipt (Payments Overview -> Record Payment).
+  // The one Finance write the Indent desk (call_desk) may do; editing or
+  // deleting a receipt stays under finance.manage.
+  "payments.record": ["super_admin", "accountant", "call_desk"],
   // Re-sending an invoice PDF to the dealer changes nothing in the books;
   // kept with the roles that had it under finance.manage before.
   "invoices.send":  ["super_admin", "manager", "accountant"],

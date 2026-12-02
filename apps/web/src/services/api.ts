@@ -3225,27 +3225,35 @@ export interface LeakageIncentiveRow {
   /** dealers.agency_type (0088), the agent's current value. */
   agencyType: string;
   milkLitres: number; incentiveLitres: number; amount: number;
-  /** Only on a posted statement. */
+  /** credited: in a posted run for exactly this period (stored figures);
+   *  blocked: in a posted run for an overlapping period; pending: not yet. */
+  status: "pending" | "credited" | "blocked";
+  runId?: string;
   voucherNo?: string | null; reversed?: boolean;
+  blockedBy?: { periodFrom: string; periodTo: string };
 }
 export interface LeakageIncentiveTotals { milkLitres: number; incentiveLitres: number; amount: number }
 export interface LeakageIncentiveRunSummary {
   id: string; periodFrom: string; periodTo: string; voucherDate: string; status: "posted" | "reversed";
   litresPer1000: number; ratePerLitre: number; dealerCount: number; totalAmount: number;
+  /** Filter the run was posted under; null = every agent. */
+  scopeNote: string | null;
   createdAt: string; createdByName: string | null;
 }
 export interface LeakageIncentiveReport {
   from: string; to: string;
-  /** "posted": the stored lines of the run that credited exactly this period. */
-  source: "live" | "posted";
+  /** live: nothing credited yet; posted: every agent credited; mixed: some. */
+  source: "live" | "posted" | "mixed";
   rule: { litresPer1000: number; ratePerLitre: number; productCodes: string[]; products: { code: string; name: string }[] };
   talukas: { name: string; rows: LeakageIncentiveRow[]; totals: LeakageIncentiveTotals }[];
   totals: LeakageIncentiveTotals & { dealerCount: number };
-  run: LeakageIncentiveRunSummary | null;
-  /** Posted runs that cover part of this period (posting is blocked). */
+  pending: { dealerCount: number; amount: number };
+  /** liveAmount: today's figures for the credited agents, to spot late changes. */
+  credited: { dealerCount: number; amount: number; liveAmount: number };
+  /** Posted runs for exactly this period (one per filter it was posted under). */
+  runs: LeakageIncentiveRunSummary[];
+  /** Posted runs for a different, overlapping period (their agents are blocked). */
   overlappingRuns: LeakageIncentiveRunSummary[];
-  /** On a posted statement: today's live total, to spot late changes. */
-  liveAmount: number | null;
 }
 export interface LeakageIncentiveRun extends LeakageIncentiveRunSummary {
   totalMilkLitres: number;
@@ -3259,7 +3267,10 @@ export const fetchLeakageIncentiveReport = (params: { from: string; to: string }
   get<LeakageIncentiveReport>("/finance/leakage-incentive/report", params);
 export const fetchLeakageIncentiveRuns = async () =>
   (await get<{ data: LeakageIncentiveRun[] }>("/finance/leakage-incentive/runs")).data;
-export const postLeakageIncentiveRun = (body: { from: string; to: string; voucherDate?: string; expectedAmount: number }) =>
+export const postLeakageIncentiveRun = (body: {
+  from: string; to: string; voucherDate?: string;
+  dealerIds: string[]; scopeNote: string | null; expectedAmount: number;
+}) =>
   post<{ message: string; runId: string; dealerCount: number; totalAmount: number }>("/finance/leakage-incentive/runs", body);
 export const reverseLeakageIncentiveRun = (id: string, body: { reasonText: string }) =>
   post<{ message: string; reversedCount: number }>(`/finance/leakage-incentive/runs/${id}/reverse`, body);

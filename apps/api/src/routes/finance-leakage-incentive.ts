@@ -23,10 +23,12 @@
 // DEMO route excluded, taluk = the agent's CURRENT zone. Each line also
 // carries the agent's CURRENT agency type (0088) so the page can filter by it.
 //
-// Posting a run issues one Credit Note (reason 'leakage_incentive') per agent
-// with a non-zero amount, all in one transaction. A posted run locks its
-// period (EXCLUDE constraint, 0078); reversing the run reverses every credit
-// note in it and frees the period for a corrected run.
+// Posting a run issues one Credit Note (reason 'leakage_incentive') per
+// selected agent with a non-zero amount, all in one transaction. The page
+// posts the agents left by its Taluk / Agency Type filter, so a period can be
+// settled in several runs (0089). An agent may sit in only one posted run per
+// period (checked under the run lock); reversing a run reverses every credit
+// note in it and frees those agents for a corrected run.
 //
 // GETs require finance.view; mutations require finance.manage.
 // ═══════════════════════════════════════════════════════════════════════
@@ -230,6 +232,7 @@ async function postedRunsOverlapping(sql: Sql, from: string, to: string) {
            array_to_string(r.product_codes, ',') AS "productCodesCsv",
            r.dealer_count AS "dealerCount",
            r.total_amount::float8 AS "totalAmount",
+           r.scope_note AS "scopeNote",
            r.created_at AS "createdAt", u.name AS "createdByName"
       FROM leakage_incentive_runs r
       LEFT JOIN users u ON u.id = r.created_by
@@ -299,68 +302,100 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
   );
 
   // ── GET report ──
-  // If a posted run covers EXACTLY this period, the statement is that run's
-  // stored lines (what was actually credited, with voucher numbers) and
-  // liveAmount shows whether today's figures have drifted since. Otherwise
-  // it is computed live from the saved rule.
+  // One row per agent with sales in the period, each with a status:
+  //   credited — in a posted run for EXACTLY this period: the stored
+  //              figures (what was credited) and the voucher number.
+  //   blocked  — in a posted run for an overlapping, different period, so
+  //              cannot be credited for this one.
+  //   pending  — not credited yet: live figures from the saved rule.
+  // Runs are posted per filter (taluk / agency types), so one period can
+  // hold several runs and a mix of credited and pending agents.
   app.get(
     "/api/v1/finance/leakage-incentive/report",
     { preHandler: [adminAuth, requireRole("finance.view")] },
     async (request, reply) => {
       const q = rangeSchema.parse(request.query);
       const overlapping = await postedRunsOverlapping(pgClient, q.from, q.to) as any[];
-      const exact = overlapping.find(r => r.periodFrom === q.from && r.periodTo === q.to) ?? null;
-
-      if (exact) {
-        const rule: Rule = {
-          litresPer1000: exact.litresPer1000,
-          ratePerLitre: exact.ratePerLitre,
-          productCodes: exact.productCodesCsv ? String(exact.productCodesCsv).split(",") : [],
-        };
-        const stored = await pgClient`
-          SELECT l.dealer_id AS "dealerId", COALESCE(d.code, '') AS code, d.name,
-                 COALESCE(l.taluka, '') AS taluka,
-                 d.agency_type AS "agencyType",
-                 l.milk_litres::float8 AS "milkLitres",
-                 l.incentive_litres::float8 AS "incentiveLitres",
-                 l.amount::float8 AS amount,
-                 l.adjustment_id AS "adjustmentId",
-                 dl.voucher_no AS "voucherNo",
-                 EXISTS (SELECT 1 FROM ledger_adjustments ra
-                          WHERE ra.reverses_ledger_entry_id = l.ledger_entry_id) AS reversed
-            FROM leakage_incentive_lines l
-            JOIN dealers d ON d.id = l.dealer_id
-            LEFT JOIN dealer_ledger dl ON dl.id = l.ledger_entry_id
-           WHERE l.run_id = ${exact.id}::uuid
-        `;
-        const live = await computeLines(pgClient, q.from, q.to, rule);
-        const { products } = live;
-        const grouped = groupByTaluka(
-          (stored as any[]).map(s => ({ ...s, taluka: s.taluka || "Unassigned" })),
-          rule.litresPer1000,
-        );
-        const { productCodesCsv: _drop, ...run } = exact;
-        return reply.send({
-          from: q.from, to: q.to,
-          source: "posted",
-          rule: { ...rule, products },
-          ...grouped,
-          run,
-          overlappingRuns: [],
-          liveAmount: round2(live.lines.reduce((s, l) => s + l.amount, 0)),
-        });
-      }
+      const exactRuns = overlapping.filter(r => r.periodFrom === q.from && r.periodTo === q.to);
+      const otherRuns = overlapping.filter(r => !(r.periodFrom === q.from && r.periodTo === q.to));
 
       const rule = await loadRule(pgClient);
       const { lines, products } = await computeLines(pgClient, q.from, q.to, rule);
+
+      const overlapIdsCsv = overlapping.map(r => r.id).join(",");
+      const stored = overlapIdsCsv
+        ? await pgClient`
+            SELECT l.run_id AS "runId", l.dealer_id AS "dealerId", COALESCE(d.code, '') AS code, d.name,
+                   COALESCE(l.taluka, '') AS taluka, d.agency_type AS "agencyType",
+                   l.milk_litres::float8 AS "milkLitres",
+                   l.incentive_litres::float8 AS "incentiveLitres",
+                   l.amount::float8 AS amount,
+                   dl.voucher_no AS "voucherNo",
+                   EXISTS (SELECT 1 FROM ledger_adjustments ra
+                            WHERE ra.reverses_ledger_entry_id = l.ledger_entry_id) AS reversed
+              FROM leakage_incentive_lines l
+              JOIN dealers d ON d.id = l.dealer_id
+              LEFT JOIN dealer_ledger dl ON dl.id = l.ledger_entry_id
+             WHERE l.run_id::text = ANY(string_to_array(${overlapIdsCsv}, ','))
+          `
+        : [];
+      const runById = new Map(overlapping.map(r => [r.id as string, r]));
+      const exactIds = new Set(exactRuns.map(r => r.id as string));
+
+      type Row = Line & {
+        status: "pending" | "credited" | "blocked";
+        runId?: string; voucherNo?: string | null; reversed?: boolean;
+        blockedBy?: { periodFrom: string; periodTo: string };
+      };
+      const rows = new Map<string, Row>();
+      const liveById = new Map(lines.map(l => [l.dealerId, l]));
+      for (const l of lines) rows.set(l.dealerId, { ...l, status: "pending" });
+      // Overlapping-period runs first, so an exact-period line wins below.
+      for (const s of stored as any[]) {
+        if (exactIds.has(s.runId)) continue;
+        const live = rows.get(s.dealerId);
+        if (!live) continue;              // no sales in this period: nothing to show
+        const run = runById.get(s.runId);
+        rows.set(s.dealerId, {
+          ...live, status: "blocked", runId: s.runId,
+          blockedBy: { periodFrom: run.periodFrom, periodTo: run.periodTo },
+        });
+      }
+      let creditedLive = 0;
+      let creditedStored = 0;
+      for (const s of stored as any[]) {
+        if (!exactIds.has(s.runId)) continue;
+        creditedLive += liveById.get(s.dealerId)?.amount ?? 0;
+        creditedStored += s.amount;
+        rows.set(s.dealerId, {
+          dealerId: s.dealerId, code: s.code, name: s.name,
+          taluka: s.taluka || "Unassigned", agencyType: s.agencyType ?? "agent",
+          milkLitres: s.milkLitres, incentiveLitres: s.incentiveLitres, amount: s.amount,
+          status: "credited", runId: s.runId, voucherNo: s.voucherNo, reversed: s.reversed,
+        });
+      }
+
+      const all = Array.from(rows.values());
+      const pending = all.filter(r => r.status === "pending");
+      const credited = all.filter(r => r.status === "credited");
+      const strip = ({ productCodesCsv: _drop, ...r }: any) => r;
       return reply.send({
         from: q.from, to: q.to,
-        source: "live",
+        source: credited.length === 0 ? "live" : pending.length === 0 ? "posted" : "mixed",
         rule: { ...rule, products },
-        ...groupByTaluka(lines, rule.litresPer1000),
-        run: null,
-        overlappingRuns: overlapping.map(({ productCodesCsv: _drop, ...r }) => r),
-        liveAmount: null,
+        ...groupByTaluka(all, rule.litresPer1000),
+        pending: {
+          dealerCount: pending.filter(r => r.amount > 0).length,
+          amount: round2(pending.reduce((s, r) => s + r.amount, 0)),
+        },
+        credited: {
+          dealerCount: credited.filter(r => r.amount > 0).length,
+          amount: round2(creditedStored),
+          // Today's figures for the same agents, to spot late sales changes.
+          liveAmount: round2(creditedLive),
+        },
+        runs: exactRuns.map(strip),
+        overlappingRuns: otherRuns.map(strip),
       });
     }
   );
@@ -378,6 +413,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
                r.dealer_count AS "dealerCount",
                r.total_milk_litres::float8 AS "totalMilkLitres",
                r.total_amount::float8 AS "totalAmount",
+               r.scope_note AS "scopeNote",
                r.created_at AS "createdAt", cu.name AS "createdByName",
                r.reversed_at AS "reversedAt", ru.name AS "reversedByName",
                r.reverse_reason AS "reverseReason"
@@ -391,7 +427,9 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
     }
   );
 
-  // ── POST runs — compute + issue one credit note per agent ──
+  // ── POST runs — compute + issue one credit note per selected agent ──
+  // dealerIds = the pending agents left by the page's filter. An agent
+  // already in a posted run for an overlapping period is refused.
   app.post(
     "/api/v1/finance/leakage-incentive/runs",
     { preHandler: [adminAuth, requireRole("finance.manage")] },
@@ -400,6 +438,9 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
         from: isoDate,
         to: isoDate,
         voucherDate: isoDate.optional(),
+        dealerIds: z.array(z.string().uuid()).min(1, "No agents selected").max(5000),
+        // Shown on the run ("Haveri · Day Counter, Parlour"); null = all agents.
+        scopeNote: z.string().max(500).nullable().optional(),
         // The total the user saw on screen. If sales or the rule changed
         // since the preview, refuse rather than credit a different sum.
         expectedAmount: z.number().nonnegative(),
@@ -415,21 +456,31 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
       }
       const voucherDate = body.voucherDate ?? today;
       const userId = adminUserId(request);
+      const wanted = new Set(body.dealerIds);
 
       try {
         const result = await pgClient.begin(async (_tx) => {
           const tx = _tx as unknown as Sql;
-          // One run at a time — also serialises the CN number block below.
+          // One run at a time: serialises the per-agent overlap check below
+          // and the CN number block.
           await tx`SELECT pg_advisory_xact_lock(hashtext('leakage_incentive_run'))`;
 
-          const clash = await postedRunsOverlapping(tx, body.from, body.to) as any[];
+          const clash = await tx`
+            SELECT l.dealer_id, r.period_from::text AS "periodFrom", r.period_to::text AS "periodTo"
+              FROM leakage_incentive_lines l
+              JOIN leakage_incentive_runs r ON r.id = l.run_id
+             WHERE r.status = 'posted'
+               AND daterange(r.period_from, r.period_to, '[]')
+                   && daterange(${body.from}::date, ${body.to}::date, '[]')
+               AND l.dealer_id::text = ANY(string_to_array(${body.dealerIds.join(",")}, ','))
+          ` as any[];
           if (clash.length) {
             const c = clash[0];
             throw Object.assign(new Error("overlap"), {
               status: 409,
               payload: {
                 error: "Already credited",
-                message: `Leakage incentive for ${fmtDMY(c.periodFrom)} to ${fmtDMY(c.periodTo)} is already posted. Reverse that run first to post this period again.`,
+                message: `${clash.length} of the selected agents already have leakage incentive posted for ${fmtDMY(c.periodFrom)} to ${fmtDMY(c.periodTo)}. Generate the statement again and re-check before posting.`,
               },
             });
           }
@@ -441,10 +492,11 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
               payload: { error: "Rule not set", message: "Set the rate per litre and the milk products first." },
             });
           }
-          const { lines } = await computeLines(tx, body.from, body.to, rule);
+          const { lines: allLines } = await computeLines(tx, body.from, body.to, rule);
+          const lines = allLines.filter(l => wanted.has(l.dealerId));
           const payable = lines.filter(l => l.amount > 0);
           const total = round2(payable.reduce((s, l) => s + l.amount, 0));
-          if (Math.abs(total - body.expectedAmount) > 0.005) {
+          if (lines.length !== wanted.size || Math.abs(total - body.expectedAmount) > 0.005) {
             throw Object.assign(new Error("drift"), {
               status: 409,
               payload: {
@@ -456,7 +508,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
           if (payable.length === 0) {
             throw Object.assign(new Error("empty"), {
               status: 400,
-              payload: { error: "Nothing to credit", message: "No agent has a leakage incentive for this period." },
+              payload: { error: "Nothing to credit", message: "None of the selected agents has a leakage incentive for this period." },
             });
           }
 
@@ -465,7 +517,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
             INSERT INTO leakage_incentive_runs (
               period_from, period_to, litres_per_1000, rate_per_litre, product_codes,
               voucher_date, dealer_count, total_milk_litres, total_incentive_litres,
-              total_amount, created_by
+              total_amount, scope_note, created_by
             ) VALUES (
               ${body.from}::date, ${body.to}::date,
               ${String(rule.litresPer1000)}::numeric, ${rule.ratePerLitre.toFixed(2)}::numeric,
@@ -473,7 +525,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
               ${voucherDate}::date, ${payable.length},
               ${round3(milkTotal).toFixed(3)}::numeric,
               ${round3(milkTotal * rule.litresPer1000 / 1000).toFixed(3)}::numeric,
-              ${total.toFixed(2)}::numeric, ${userId}::uuid
+              ${total.toFixed(2)}::numeric, ${body.scopeNote?.trim() || null}, ${userId}::uuid
             )
             RETURNING id
           `;
@@ -525,12 +577,6 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
         });
       } catch (e: any) {
         if (e?.payload) return reply.status(e.status).send(e.payload);
-        if (e?.code === "23P01") {
-          return reply.status(409).send({
-            error: "Already credited",
-            message: "Another run already covers part of this period.",
-          });
-        }
         throw e;
       }
     }

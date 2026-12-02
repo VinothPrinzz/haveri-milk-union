@@ -12,4 +12,13 @@ export function useCanEditFinance(): boolean {
   return FINANCE_EDIT_ROLES.has(user?.role ?? "");
 }
 
+// Record Payment (Payments Overview) is also open to the Indent desk.
+// Mirrors payments.record in admin-auth.ts.
+export const PAYMENT_RECORD_ROLES = new Set(["accountant", "super_admin", "call_desk"]);
+
+export function useCanRecordPayment(): boolean {
+  const { user } = useAuth();
+  return PAYMENT_RECORD_ROLES.has(user?.role ?? "");
+}
+
 export const FINANCE_READ_ONLY_NOTE = "You have read-only access. Only Finance users can make changes here.";

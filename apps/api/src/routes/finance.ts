@@ -1203,7 +1203,7 @@ export async function financeRoutes(app: FastifyInstance) {
   // └─────────────────────────────────────────────────┘
   app.post(
     "/api/v1/payments",
-    { preHandler: [adminAuth, requireRole("finance.manage")] },
+    { preHandler: [adminAuth, requireRole("payments.record")] },
     async (request, reply) => {
       const schema = z.object({
         dealerId:     z.string().uuid(),

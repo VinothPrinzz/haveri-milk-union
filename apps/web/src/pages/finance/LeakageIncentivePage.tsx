@@ -8,16 +8,15 @@
 //   Rate per litre of milk · Total Incentive Amount
 // plus an all-taluk summary page when there is more than one taluk.
 //
-// Taluk / Agency Type filters narrow what is shown, printed and exported.
-// Agency Type is a multi-select over dealers.agency_type (Day Counter, Agent,
-// Parlour, ...). Neither filter changes what "Post Credit Notes" credits: a run
-// always covers every agent in the period, so the period stays locked as one
-// unit.
+// Taluk / Agency Type filters narrow what is shown, printed, exported AND
+// posted. Agency Type is a multi-select over dealers.agency_type (Day
+// Counter, Agent, Parlour, ...).
 //
-// "Post Credit Notes" issues one credit note per agent for the period
-// (finance.manage). Once posted, the statement shows the credited figures
-// with their voucher numbers; "Reverse Run" undoes every credit note so a
-// corrected run can be posted.
+// "Post Credit Notes" issues one credit note per agent still pending among
+// the filtered agents (finance.manage), so a period can be settled in several
+// runs, e.g. Day Counters first, then Parlours. Credited agents show their
+// stored figures and voucher numbers; "Reverse Run" undoes one run so its
+// agents can be posted again.
 // ════════════════════════════════════════════════════════════════════
 import { useMemo, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -30,13 +29,14 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { FilePlus2, History, RotateCcw, Settings2 } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toCsv } from "@/lib/exporters";
 import { todayIST } from "@/lib/istDate";
 import {
   fetchLeakageIncentiveSettings, saveLeakageIncentiveSettings,
   fetchLeakageIncentiveReport, fetchLeakageIncentiveRuns,
   postLeakageIncentiveRun, reverseLeakageIncentiveRun,
-  type LeakageIncentiveReport, type LeakageIncentiveRunSummary, type LeakageIncentiveSettings,
+  type LeakageIncentiveReport, type LeakageIncentiveRow, type LeakageIncentiveRunSummary, type LeakageIncentiveSettings,
 } from "@/services/api";
 import { useCanEditFinance } from "@/lib/financeAccess";
 import { AGENCY_TYPES, agencyTypeLabel } from "@/lib/agencyTypes";
@@ -54,6 +54,15 @@ const ruleText = (r: { litresPer1000: number; ratePerLitre: number }) =>
   `${r.litresPer1000} L per 1000 L × ${fmtINR(r.ratePerLitre)}/L`;
 const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
+
+/** Does the statement have any credited / blocked agent (shows the CN column)? */
+const hasStatus = (r: LeakageIncentiveReport) =>
+  r.talukas.some(t => t.rows.some(x => x.status !== "pending"));
+/** What the Credit Note No. column says for one agent. */
+const statusText = (r: LeakageIncentiveRow) =>
+  r.status === "credited" ? `${r.voucherNo ?? ""}${r.reversed ? " (reversed)" : ""}`
+  : r.status === "blocked" && r.blockedBy ? `In run ${fmtPeriod(r.blockedBy.periodFrom, r.blockedBy.periodTo)}`
+  : "";
 
 /**
  * The report narrowed to one taluk and/or some agency types, with taluk and grand
@@ -131,8 +140,8 @@ export default function LeakageIncentivePage() {
   });
   // Only trust the report for the period it was generated for.
   const fullReport = data && data.from === from && data.to === to ? data : undefined;
-  // What is shown / printed / exported. Posting and the status line use
-  // fullReport: a run always credits every agent in the period.
+  // What is shown / printed / exported / posted. The status line uses
+  // fullReport (the whole period).
   const report = useMemo(
     () => (fullReport ? filterReport(fullReport, taluk, agencyTypes) : undefined),
     [fullReport, taluk, agencyTypes],
@@ -175,7 +184,14 @@ export default function LeakageIncentivePage() {
 
   const rule = report?.rule ?? settings;
   const multiTaluk = (report?.talukas.length ?? 0) > 1;
-  const posted = report?.source === "posted";
+  const showStatus = !!report && hasStatus(report);
+  // The pending agents among those shown: what "Post Credit Notes" credits.
+  const pendingRows = useMemo(
+    () => (report?.talukas ?? []).flatMap(t => t.rows.filter(r => r.status === "pending")),
+    [report],
+  );
+  const pendingAmount = round2(pendingRows.reduce((s, r) => s + r.amount, 0));
+  const scopeNote = filtered ? `${talukLabel} · ${agencyLabel}` : null;
 
   const pages: ReactNode[] = report
     ? [
@@ -203,12 +219,12 @@ export default function LeakageIncentivePage() {
           "Sl", "Code", "Customer Name", "Agency Type", "Milk Total (Ltr)",
           `Total milk as incentive @ ${r.litresPer1000} litre/1000 litres of milk`,
           "Rate per litre of milk", "Total Incentive Amount",
-          ...(posted ? ["Credit Note No."] : []),
+          ...(showStatus ? ["Credit Note No."] : []),
         ]);
         t.rows.forEach(row => out.push([
           row.sl, row.code, row.name, agencyTypeLabel(row.agencyType), row.milkLitres, fmt2(row.incentiveLitres),
           r.ratePerLitre.toFixed(2), row.amount.toFixed(2),
-          ...(posted ? [row.reversed ? `${row.voucherNo ?? ""} (reversed)` : (row.voucherNo ?? "")] : []),
+          ...(showStatus ? [statusText(row)] : []),
         ]));
         out.push([
           "", "", "TOTAL", "", t.totals.milkLitres, fmt2(t.totals.incentiveLitres),
@@ -229,8 +245,7 @@ export default function LeakageIncentivePage() {
     },
   }] : [];
 
-  const canPost = canEdit && generated && !!fullReport && fullReport.source === "live"
-    && fullReport.overlappingRuns.length === 0 && fullReport.totals.amount > 0 && to <= today;
+  const canPost = canEdit && generated && !!fullReport && pendingAmount > 0 && to <= today;
 
   return (
     <>
@@ -289,7 +304,7 @@ export default function LeakageIncentivePage() {
                 <FilePlus2 className="h-3.5 w-3.5 mr-1.5" /> Post Credit Notes
               </Button>
             )}
-            {canEdit && posted && fullReport?.run && (
+            {canEdit && !!fullReport?.runs.length && (
               <Button size="sm" variant="outline" className="h-8 self-end text-destructive" onClick={() => setDialog("reverse")}>
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Reverse Run
               </Button>
@@ -325,10 +340,13 @@ export default function LeakageIncentivePage() {
         }} />
       )}
       {dialog === "post" && fullReport && (
-        <PostDialog report={fullReport} today={today} filtered={filtered} onClose={() => setDialog(null)} onDone={afterChange} />
+        <PostDialog
+          from={fullReport.from} to={fullReport.to} rule={fullReport.rule} rows={pendingRows}
+          scopeNote={scopeNote} today={today} onClose={() => setDialog(null)} onDone={afterChange}
+        />
       )}
-      {dialog === "reverse" && fullReport?.run && (
-        <ReverseDialog run={fullReport.run} onClose={() => setDialog(null)} onDone={afterChange} />
+      {dialog === "reverse" && !!fullReport?.runs.length && (
+        <ReverseDialog runs={fullReport.runs} onClose={() => setDialog(null)} onDone={afterChange} />
       )}
       {dialog === "history" && (
         <HistoryDialog
@@ -342,26 +360,35 @@ export default function LeakageIncentivePage() {
 
 // ─── Status line in the filter bar ─────────────────────────────────
 function StatusNote({ report, today }: { report: LeakageIncentiveReport; today: string }) {
-  let text: ReactNode = null;
+  const parts: ReactNode[] = [];
   let tone = "text-muted-foreground";
-  if (report.source === "posted" && report.run) {
-    const r = report.run;
+  const { credited, pending } = report;
+  if (credited.dealerCount > 0) {
     tone = "text-success";
-    text = <>Credited on {fmtDMY(r.voucherDate)} by {r.createdByName ?? "—"}: {r.dealerCount} credit notes, {fmtINR(r.totalAmount)}</>;
-    if (report.liveAmount != null && Math.abs(report.liveAmount - report.totals.amount) > 0.005) {
+    parts.push(<>Credited: {credited.dealerCount} agents, {fmtINR(credited.amount)} in {report.runs.length} run{report.runs.length === 1 ? "" : "s"}</>);
+    if (Math.abs(credited.liveAmount - credited.amount) > 0.005) {
       tone = "text-warning";
-      text = <>{text}. Sales have changed since: today's figures give {fmtINR(report.liveAmount)}.</>;
+      parts.push(<>sales have changed since: today's figures for them give {fmtINR(credited.liveAmount)}</>);
     }
-  } else if (report.overlappingRuns.length) {
+  }
+  if (pending.dealerCount > 0) {
+    parts.push(report.to > today
+      ? <>Period not over yet: credit notes can be posted after {fmtDMY(report.to)}</>
+      : <>Not credited yet: {pending.dealerCount} agents, {fmtINR(pending.amount)}</>);
+  } else if (credited.dealerCount > 0) {
+    parts.push(<>every agent credited</>);
+  }
+  if (report.overlappingRuns.length) {
     const r = report.overlappingRuns[0];
     tone = "text-warning";
-    text = <>Part of this period is already credited ({fmtPeriod(r.periodFrom, r.periodTo)}). Pick that exact period to view or reverse it.</>;
-  } else if (report.to > today) {
-    text = <>Period not over yet: credit notes can be posted after {fmtDMY(report.to)}.</>;
-  } else {
-    text = <>Not credited yet: {report.totals.dealerCount} agents, {fmtINR(report.totals.amount)}</>;
+    parts.push(<>some agents are already credited in a run for {fmtPeriod(r.periodFrom, r.periodTo)}</>);
   }
-  return <div className={`self-end pb-1.5 text-[12px] ${tone}`}>{text}</div>;
+  if (!parts.length) parts.push(<>No agent sales in this period</>);
+  return (
+    <div className={`self-end pb-1.5 text-[12px] ${tone}`}>
+      {parts.map((p, i) => <span key={i}>{i > 0 ? ". " : ""}{p}</span>)}.
+    </div>
+  );
 }
 
 // ─── Printable pages ───────────────────────────────────────────────
@@ -374,7 +401,7 @@ function TalukaPage({ report, taluka }: {
   taluka: LeakageIncentiveReport["talukas"][number];
 }) {
   const { rule } = report;
-  const posted = report.source === "posted";
+  const showStatus = hasStatus(report);
   return (
     <div>
       <p className="text-center text-[13px] font-bold mb-2">{taluka.name} Taluk</p>
@@ -388,7 +415,7 @@ function TalukaPage({ report, taluka }: {
             <th className={`${th} text-right`}>Total milk as<br />incentive @ {rule.litresPer1000}<br />litre/1000 litres<br />of milk</th>
             <th className={`${th} text-right`}>Rate per<br />litre of<br />milk</th>
             <th className={`${th} text-right`}>Total<br />Incentive<br />Amount</th>
-            {posted && <th className={`${th} text-left`}>Credit<br />Note No.</th>}
+            {showStatus && <th className={`${th} text-left`}>Credit<br />Note No.</th>}
           </tr>
         </thead>
         <tbody>
@@ -401,9 +428,9 @@ function TalukaPage({ report, taluka }: {
               <td className={`${td} text-right num`}>{fmt2(r.incentiveLitres)}</td>
               <td className={`${td} text-right num`}>{fmt2(rule.ratePerLitre)}</td>
               <td className={`${td} text-right num`}>{fmt2(r.amount)}</td>
-              {posted && (
-                <td className={`${td} ${r.reversed ? "line-through text-muted-foreground" : ""}`}>
-                  {r.voucherNo ?? ""}{r.reversed ? " (reversed)" : ""}
+              {showStatus && (
+                <td className={`${td} ${r.reversed ? "line-through text-muted-foreground" : r.status === "blocked" ? "text-muted-foreground" : ""}`}>
+                  {statusText(r)}
                 </td>
               )}
             </tr>
@@ -416,7 +443,7 @@ function TalukaPage({ report, taluka }: {
             <td className={`${td} text-right num`}>{fmt2(taluka.totals.incentiveLitres)}</td>
             <td className={`${td} text-right num`}>{fmt2(rule.ratePerLitre)}</td>
             <td className={`${td} text-right num`}>{fmt2(taluka.totals.amount)}</td>
-            {posted && <td className={td} />}
+            {showStatus && <td className={td} />}
           </tr>
         </tbody>
       </table>
@@ -525,13 +552,17 @@ function SettingsDialog({ settings, onClose, onSaved }: {
   );
 }
 
-function PostDialog({ report, today, filtered, onClose, onDone }: {
-  report: LeakageIncentiveReport; today: string; filtered: boolean; onClose: () => void; onDone: () => void;
+function PostDialog({ from, to, rule, rows, scopeNote, today, onClose, onDone }: {
+  from: string; to: string; rule: LeakageIncentiveReport["rule"];
+  rows: LeakageIncentiveRow[]; scopeNote: string | null; today: string;
+  onClose: () => void; onDone: () => void;
 }) {
   const [voucherDate, setVoucherDate] = useState(today);
+  const amount = round2(rows.reduce((s, r) => s + r.amount, 0));
+  const count = rows.filter(r => r.amount > 0).length;
   const mut = useMutation({
     mutationFn: () => postLeakageIncentiveRun({
-      from: report.from, to: report.to, voucherDate, expectedAmount: report.totals.amount,
+      from, to, voucherDate, dealerIds: rows.map(r => r.dealerId), scopeNote, expectedAmount: amount,
     }),
     onSuccess: (r) => { toast.success(r.message); onDone(); onClose(); },
     onError: (e: any) => toast.error(e?.message ?? "Failed"),
@@ -542,26 +573,23 @@ function PostDialog({ report, today, filtered, onClose, onDone }: {
         <DialogHeader><DialogTitle>Post Leakage Incentive Credit Notes</DialogTitle></DialogHeader>
         <div className="space-y-3 text-[13px]">
           <div className="rounded border border-border p-3 space-y-1">
-            <div>Period: <b>{fmtPeriod(report.from, report.to)}</b></div>
-            <div>Rule: <b>{ruleText(report.rule)}</b></div>
-            <div>Credit notes: <b>{report.totals.dealerCount}</b> agents, total <b>{fmtINR(report.totals.amount)}</b></div>
+            <div>Period: <b>{fmtPeriod(from, to)}</b></div>
+            <div>Agents: <b>{scopeNote ?? "All taluks · All agency types"}</b></div>
+            <div>Rule: <b>{ruleText(rule)}</b></div>
+            <div>Credit notes: <b>{count}</b> agents, total <b>{fmtINR(amount)}</b></div>
           </div>
           <Field label="Voucher date" required>
             <Input type="date" value={voucherDate} onChange={e => setVoucherDate(e.target.value)} className="erp-input w-44" />
           </Field>
           <p className="text-[11.5px] text-muted-foreground">
-            Each agent's account is credited with their amount. This period then stays locked; reverse the run to correct it.
+            Only the agents shown by the current filter who are not yet credited for this period are credited.
+            They then stay locked for this period; reverse the run to correct it.
           </p>
-          {filtered && (
-            <p className="text-[11.5px] text-warning">
-              The taluk / agency type filter only changes what is shown. Posting credits every agent in the period, as above.
-            </p>
-          )}
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" className="h-8" onClick={onClose}>Cancel</Button>
-          <Button size="sm" className="h-8" disabled={!voucherDate || mut.isPending} onClick={() => mut.mutate()}>
-            {mut.isPending ? "Posting…" : `Post ${report.totals.dealerCount} Credit Notes`}
+          <Button size="sm" className="h-8" disabled={!voucherDate || count === 0 || mut.isPending} onClick={() => mut.mutate()}>
+            {mut.isPending ? "Posting…" : `Post ${count} Credit Notes`}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -569,9 +597,11 @@ function PostDialog({ report, today, filtered, onClose, onDone }: {
   );
 }
 
-function ReverseDialog({ run, onClose, onDone }: {
-  run: LeakageIncentiveRunSummary; onClose: () => void; onDone: () => void;
+function ReverseDialog({ runs, onClose, onDone }: {
+  runs: LeakageIncentiveRunSummary[]; onClose: () => void; onDone: () => void;
 }) {
+  const [runId, setRunId] = useState(runs[0].id);
+  const run = runs.find(r => r.id === runId) ?? runs[0];
   const [reasonText, setReasonText] = useState("");
   const mut = useMutation({
     mutationFn: () => reverseLeakageIncentiveRun(run.id, { reasonText }),
@@ -583,11 +613,25 @@ function ReverseDialog({ run, onClose, onDone }: {
       <DialogContent className="max-w-md">
         <DialogHeader><DialogTitle>Reverse Leakage Incentive Run</DialogTitle></DialogHeader>
         <div className="space-y-3 text-[13px]">
+          {runs.length > 1 ? (
+            <Field label="Run" required>
+              <Select value={runId} onValueChange={setRunId}>
+                <SelectTrigger className="erp-input"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {runs.map(r => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.scopeNote ?? "All agents"} · {r.dealerCount} CNs · {fmtINR(r.totalAmount)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
           <div className="text-muted-foreground">
-            {fmtPeriod(run.periodFrom, run.periodTo)} · {run.dealerCount} credit notes · {fmtINR(run.totalAmount)}
+            {fmtPeriod(run.periodFrom, run.periodTo)} · {run.scopeNote ?? "All agents"} · {run.dealerCount} credit notes · {fmtINR(run.totalAmount)}
           </div>
           <p className="text-[12px]">
-            Every credit note in this run is reversed with a matching debit on the agent's account. The period can then be posted again.
+            Every credit note in this run is reversed with a matching debit on the agent's account. Its agents can then be posted again.
           </p>
           <Field label="Reason for reversal" required hint="min 5 chars">
             <Textarea value={reasonText} onChange={e => setReasonText(e.target.value)} className="erp-input min-h-[60px]" />
@@ -620,18 +664,19 @@ function HistoryDialog({ onClose, onOpen }: {
           <table className="erp-table w-full text-[12px]">
             <thead>
               <tr>
-                <th>Period</th><th>Voucher date</th><th className="text-right">Agents</th>
+                <th>Period</th><th>Agents covered</th><th>Voucher date</th><th className="text-right">Agents</th>
                 <th className="text-right">Amount</th><th>Rule</th><th>Status</th><th>By</th><th />
               </tr>
             </thead>
             <tbody>
-              {isLoading && <tr><td colSpan={8} className="text-center text-muted-foreground py-4">Loading…</td></tr>}
+              {isLoading && <tr><td colSpan={9} className="text-center text-muted-foreground py-4">Loading…</td></tr>}
               {!isLoading && runs.length === 0 && (
-                <tr><td colSpan={8} className="text-center text-muted-foreground py-4">No runs posted yet</td></tr>
+                <tr><td colSpan={9} className="text-center text-muted-foreground py-4">No runs posted yet</td></tr>
               )}
               {runs.map(r => (
                 <tr key={r.id}>
                   <td>{fmtPeriod(r.periodFrom, r.periodTo)}</td>
+                  <td>{r.scopeNote ?? "All agents"}</td>
                   <td>{fmtDMY(r.voucherDate)}</td>
                   <td className="text-right num">{r.dealerCount}</td>
                   <td className="text-right num">{fmtINR(r.totalAmount)}</td>
