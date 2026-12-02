@@ -28,6 +28,9 @@ const DEFAULT_DEALER_PASSWORD = process.env.DEFAULT_DEALER_PASSWORD || "password
 // See migration 0073_district_haveri_only.sql.
 const DISTRICT = "Haveri";
 
+// Union's agency classification (migration 0088), separate from customer_type.
+const AGENCY_TYPES = ["day_counter", "agent", "parlour", "franchise", "credit_institution", "others"] as const;
+
 // City / village is free text. Collapse runs of spaces and upper-case it so
 // "Byadgi", "BYADGI " and "byadgi" are one place on the City/Village report.
 function cleanVillage(v: string | null | undefined): string | null {
@@ -55,6 +58,7 @@ export async function dealerRoutes(app: FastifyInstance) {
         zoneId: z.string().uuid().optional(),
         search: z.string().optional(),
         customerType: z.string().optional(),
+        agencyType: z.enum(AGENCY_TYPES).optional(),
         payMode: z.string().optional(),
         routeId: z.string().uuid().optional(),
         name: z.string().optional(),
@@ -101,6 +105,7 @@ export async function dealerRoutes(app: FastifyInstance) {
           d.bank, d.officer_name,
           d.account_no, d.address_type, d.state, d.area, d.house_no, d.street,
           d.village, d.agency_start_date::text AS agency_start_date,
+          d.agency_type,
           d.zone_id,
           d.last_indent_at,
           z.name AS zone_name, z.slug AS zone_slug,
@@ -147,6 +152,7 @@ export async function dealerRoutes(app: FastifyInstance) {
           AND (${searchTerm}::text IS NULL OR d.name ILIKE ${searchTerm ?? ""} OR d.phone ILIKE ${searchTerm ?? ""} OR d.code ILIKE ${searchTerm ?? ""} OR d.village ILIKE ${searchTerm ?? ""})
           AND (${zoneId}::uuid IS NULL OR d.zone_id = ${zoneId ?? "00000000-0000-0000-0000-000000000000"}::uuid)
           AND (${customerType}::text IS NULL OR d.customer_type::text = ${customerType ?? ""})
+          AND (${query.agencyType ?? null}::text IS NULL OR d.agency_type = ${query.agencyType ?? ""})
           AND (${payMode}::text IS NULL OR d.pay_mode::text = ${payMode ?? ""})
           AND (${routeId}::uuid IS NULL OR EXISTS (SELECT 1 FROM dealer_routes dr WHERE dr.dealer_id = d.id AND dr.route_id = ${routeId ?? "00000000-0000-0000-0000-000000000000"}::uuid))
           AND (${query.name ?? null}::text IS NULL OR d.name ILIKE ${`%${query.name ?? ''}%`})
@@ -170,6 +176,7 @@ export async function dealerRoutes(app: FastifyInstance) {
           AND (${searchTerm}::text IS NULL OR d.name ILIKE ${searchTerm ?? ""} OR d.phone ILIKE ${searchTerm ?? ""} OR d.code ILIKE ${searchTerm ?? ""} OR d.village ILIKE ${searchTerm ?? ""})
           AND (${zoneId}::uuid IS NULL OR d.zone_id = ${zoneId ?? "00000000-0000-0000-0000-000000000000"}::uuid)
           AND (${query.customerType ?? null}::text IS NULL OR d.customer_type::text = ${query.customerType ?? ""})
+          AND (${query.agencyType ?? null}::text IS NULL OR d.agency_type = ${query.agencyType ?? ""})
           AND (${query.routeId ?? null}::uuid IS NULL OR EXISTS (SELECT 1 FROM dealer_routes dr WHERE dr.dealer_id = d.id AND dr.route_id = ${query.routeId ?? '00000000-0000-0000-0000-000000000000'}::uuid))
           AND (${query.activeFilter ?? null}::text IS NULL OR d.active = (${query.activeFilter ?? 'true'} = 'true'))
       `;
@@ -219,6 +226,7 @@ export async function dealerRoutes(app: FastifyInstance) {
           d.*,
           d.account_no, d.address_type, d.state, d.area, d.house_no, d.street,
           d.village, d.agency_start_date::text AS agency_start_date,
+          d.agency_type,
           d.zone_id,
           d.last_indent_at,
           z.name AS zone_name, z.slug AS zone_slug,
@@ -299,6 +307,7 @@ export async function dealerRoutes(app: FastifyInstance) {
         street: z.string().optional().nullable(),
         village: z.string().max(120).optional().nullable(),
         agencyStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+        agencyType: z.enum(AGENCY_TYPES).optional(),
       });
 
       const body = schema.parse(request.body);
@@ -328,7 +337,7 @@ export async function dealerRoutes(app: FastifyInstance) {
           name, phone, username, password_hash, email, gst_number, zone_id, address, city, pin_code, location_label,
           code, customer_type, rate_category, pay_mode, route_id, bank, active,
           account_no, address_type, state, area, house_no, street,
-          village, agency_start_date
+          village, agency_start_date, agency_type
         )
         VALUES (
           ${body.name}, ${body.phone}, ${body.phone}, ${passwordHash}, ${body.email || null}, ${body.gstNumber || null},
@@ -341,7 +350,10 @@ export async function dealerRoutes(app: FastifyInstance) {
           ${body.accountNo || null}, ${body.addressType || null}, ${body.state || null},
           ${body.area || null}, ${body.houseNo || null}, ${body.street || null},
           ${cleanVillage(body.village)},
-          COALESCE(${body.agencyStartDate || null}::date, (now() AT TIME ZONE 'Asia/Kolkata')::date)
+          COALESCE(${body.agencyStartDate || null}::date, (now() AT TIME ZONE 'Asia/Kolkata')::date),
+          ${body.agencyType
+            ?? (body.customerType === "Parlour-Dealer" ? "parlour"
+              : body.customerType?.startsWith("Credit Inst") ? "credit_institution" : "agent")}
         )
         RETURNING *
       `;
@@ -389,6 +401,7 @@ export async function dealerRoutes(app: FastifyInstance) {
         street: z.string().optional().nullable(),
         village: z.string().max(120).optional().nullable(),
         agencyStartDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+        agencyType: z.enum(AGENCY_TYPES).optional(),
       });
 
       const body = schema.parse(request.body);
@@ -426,6 +439,7 @@ export async function dealerRoutes(app: FastifyInstance) {
             street = CASE WHEN ${body.street !== undefined} THEN ${body.street ?? null} ELSE street END,
             village = CASE WHEN ${body.village !== undefined} THEN ${cleanVillage(body.village)} ELSE village END,
             agency_start_date = COALESCE(${body.agencyStartDate || null}::date, agency_start_date),
+            agency_type = COALESCE(${body.agencyType ?? null}::text, agency_type),
             updated_at = now()
           WHERE id = ${id} AND deleted_at IS NULL
           RETURNING *

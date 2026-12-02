@@ -20,7 +20,8 @@
 //
 // Sales are counted exactly like Agent Wise Taluka Sales: confirmed /
 // dispatched / delivered orders by delivery date plus agent gate passes,
-// DEMO route excluded, taluk = the agent's CURRENT zone.
+// DEMO route excluded, taluk = the agent's CURRENT zone. Each line also
+// carries the agent's CURRENT agency type (0088) so the page can filter by it.
 //
 // Posting a run issues one Credit Note (reason 'leakage_incentive') per agent
 // with a non-zero amount, all in one transaction. A posted run locks its
@@ -88,6 +89,7 @@ interface Line {
   code: string;
   name: string;
   taluka: string;
+  agencyType: string;       // dealers.agency_type (0088), for the report's filter
   milkLitres: number;       // 3 dp
   incentiveLitres: number;  // 3 dp
   amount: number;           // ₹, 2 dp
@@ -143,17 +145,17 @@ async function computeLines(sql: Sql, from: string, to: string, rule: Rule) {
       FROM combined
     )
     SELECT d.id AS dealer_id, d.code, d.name, COALESCE(z.name, '') AS taluka,
-           t.milk_product_id, SUM(t.qty)::numeric AS qty
+           d.agency_type, t.milk_product_id, SUM(t.qty)::numeric AS qty
     FROM tagged t
     JOIN dealers d ON d.id = t.dealer_id
     LEFT JOIN zones z ON z.id = d.zone_id
-    GROUP BY d.id, d.code, d.name, z.name, t.milk_product_id
+    GROUP BY d.id, d.code, d.name, z.name, d.agency_type, t.milk_product_id
   `;
 
-  const byDealer = new Map<string, { code: string; name: string; taluka: string; litres: number }>();
+  const byDealer = new Map<string, { code: string; name: string; taluka: string; agencyType: string; litres: number }>();
   for (const r of rows as any[]) {
     const cur = byDealer.get(r.dealer_id)
-      ?? { code: r.code ?? "", name: r.name, taluka: r.taluka || "Unassigned", litres: 0 };
+      ?? { code: r.code ?? "", name: r.name, taluka: r.taluka || "Unassigned", agencyType: r.agency_type ?? "agent", litres: 0 };
     if (r.milk_product_id) {
       cur.litres += (parseFloat(r.qty) || 0) * (litresPerPacket.get(r.milk_product_id) ?? 0);
     }
@@ -167,6 +169,7 @@ async function computeLines(sql: Sql, from: string, to: string, rule: Rule) {
       code: d.code,
       name: d.name,
       taluka: d.taluka,
+      agencyType: d.agencyType,
       milkLitres: round3(d.litres),
       incentiveLitres: round3(incentive),
       amount: round2(incentive * rule.ratePerLitre),
@@ -317,6 +320,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
         const stored = await pgClient`
           SELECT l.dealer_id AS "dealerId", COALESCE(d.code, '') AS code, d.name,
                  COALESCE(l.taluka, '') AS taluka,
+                 d.agency_type AS "agencyType",
                  l.milk_litres::float8 AS "milkLitres",
                  l.incentive_litres::float8 AS "incentiveLitres",
                  l.amount::float8 AS amount,

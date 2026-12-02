@@ -8,9 +8,11 @@
 //   Rate per litre of milk · Total Incentive Amount
 // plus an all-taluk summary page when there is more than one taluk.
 //
-// Taluk / Agent filters narrow what is shown, printed and exported. They
-// never change what "Post Credit Notes" credits: a run always covers every
-// agent in the period, so the period stays locked as one unit.
+// Taluk / Agency Type filters narrow what is shown, printed and exported.
+// Agency Type is a multi-select over dealers.agency_type (Day Counter, Agent,
+// Parlour, ...). Neither filter changes what "Post Credit Notes" credits: a run
+// always covers every agent in the period, so the period stays locked as one
+// unit.
 //
 // "Post Credit Notes" issues one credit note per agent for the period
 // (finance.manage). Once posted, the statement shows the credited figures
@@ -21,7 +23,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Field, fmtINR, fmtNum } from "@/components/PageHeader";
-import { F9SearchSelect, type F9Option } from "@/components/F9SearchSelect";
+import { F9SearchSelect, F9SearchMultiSelect, type F9Option } from "@/components/F9SearchSelect";
 import ReportShell, { ReportPrintMeta, type Exporter } from "@/components/ReportShell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -37,6 +39,7 @@ import {
   type LeakageIncentiveReport, type LeakageIncentiveRunSummary, type LeakageIncentiveSettings,
 } from "@/services/api";
 import { useCanEditFinance } from "@/lib/financeAccess";
+import { AGENCY_TYPES, agencyTypeLabel } from "@/lib/agencyTypes";
 
 // Edits: Finance and super_admin only (lib/financeAccess).
 
@@ -53,17 +56,18 @@ const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 const round3 = (n: number) => Math.round((n + Number.EPSILON) * 1000) / 1000;
 
 /**
- * The report narrowed to one taluk and/or one agent, with taluk and grand
+ * The report narrowed to one taluk and/or some agency types, with taluk and grand
  * totals worked out again for what is left (same rules as the API's
  * groupByTaluka: amounts summed, incentive litres from the summed milk).
  */
-function filterReport(report: LeakageIncentiveReport, taluk: string, dealerId: string): LeakageIncentiveReport {
-  if (!taluk && !dealerId) return report;
+function filterReport(report: LeakageIncentiveReport, taluk: string, agencyTypes: string[]): LeakageIncentiveReport {
+  if (!taluk && agencyTypes.length === 0) return report;
+  const types = new Set(agencyTypes);
   const per1000 = report.rule.litresPer1000;
   const talukas = report.talukas
     .filter(t => !taluk || t.name === taluk)
     .map(t => {
-      const rows = t.rows.filter(r => !dealerId || r.dealerId === dealerId).map((r, i) => ({ ...r, sl: i + 1 }));
+      const rows = t.rows.filter(r => types.size === 0 || types.has(r.agencyType)).map((r, i) => ({ ...r, sl: i + 1 }));
       const milk = rows.reduce((s, r) => s + r.milkLitres, 0);
       return {
         ...t,
@@ -110,9 +114,10 @@ export default function LeakageIncentivePage() {
   const [to, setTo] = useState(initial.to);
   const [generated, setGenerated] = useState(false);
   const [dialog, setDialog] = useState<null | "settings" | "post" | "reverse" | "history">(null);
-  // View filters: taluk name (as grouped on the statement), agent = dealer id.
+  // View filters: taluk name (as grouped on the statement), agency types
+  // (dealers.agency_type values; empty = all).
   const [taluk, setTaluk] = useState("");
-  const [agent, setAgent] = useState("");
+  const [agencyTypes, setAgencyTypes] = useState<string[]>([]);
 
   const { data: settings } = useQuery({
     queryKey: ["leakage-incentive-settings"],
@@ -129,28 +134,33 @@ export default function LeakageIncentivePage() {
   // What is shown / printed / exported. Posting and the status line use
   // fullReport: a run always credits every agent in the period.
   const report = useMemo(
-    () => (fullReport ? filterReport(fullReport, taluk, agent) : undefined),
-    [fullReport, taluk, agent],
+    () => (fullReport ? filterReport(fullReport, taluk, agencyTypes) : undefined),
+    [fullReport, taluk, agencyTypes],
   );
-  const filtered = !!(taluk || agent);
+  const filtered = !!taluk || agencyTypes.length > 0;
 
   const talukOptions: F9Option[] = useMemo(
     () => (fullReport?.talukas ?? []).map(t => ({ value: t.name, label: t.name, sublabel: `${t.rows.length} agents` })),
     [fullReport],
   );
-  const agentOptions: F9Option[] = useMemo(
-    () => (fullReport?.talukas ?? [])
-      .filter(t => !taluk || t.name === taluk)
-      .flatMap(t => t.rows.map(r => ({
-        value: r.dealerId,
-        label: `${r.code ? r.code + " · " : ""}${r.name}`,
-        sublabel: t.name,
-        searchText: `${r.code} ${r.name} ${t.name}`,
-      }))),
-    [fullReport, taluk],
-  );
+  // Every agency type, with how many agents of it are on this statement
+  // (within the picked taluk).
+  const agencyTypeOptions: F9Option[] = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const t of fullReport?.talukas ?? []) {
+      if (taluk && t.name !== taluk) continue;
+      for (const r of t.rows) counts.set(r.agencyType, (counts.get(r.agencyType) ?? 0) + 1);
+    }
+    return AGENCY_TYPES.map(a => ({
+      value: a.value,
+      label: a.label,
+      sublabel: fullReport ? `${counts.get(a.value) ?? 0} agents` : undefined,
+    }));
+  }, [fullReport, taluk]);
   const talukLabel = taluk || "All taluks";
-  const agentLabel = agent ? (agentOptions.find(o => o.value === agent)?.label ?? "") : "All agents";
+  const agencyLabel = agencyTypes.length
+    ? AGENCY_TYPES.filter(a => agencyTypes.includes(a.value)).map(a => a.label).join(", ")
+    : "All agency types";
 
   const handleGenerate = async () => {
     if (from > to) { toast.error("'From' must be on or before 'To'"); return; }
@@ -185,23 +195,23 @@ export default function LeakageIncentivePage() {
     build: () => {
       const r = report.rule;
       const out: (string | number | null)[][] = [
-        ["Milk Leakage Incentive", fmtPeriod(from, to), ruleText(r), ...(filtered ? [`${talukLabel} · ${agentLabel}`] : [])],
+        ["Milk Leakage Incentive", fmtPeriod(from, to), ruleText(r), ...(filtered ? [`${talukLabel} · ${agencyLabel}`] : [])],
       ];
       for (const t of report.talukas) {
         out.push([], [`${t.name} Taluk`]);
         out.push([
-          "Sl", "Code", "Customer Name", "Milk Total (Ltr)",
+          "Sl", "Code", "Customer Name", "Agency Type", "Milk Total (Ltr)",
           `Total milk as incentive @ ${r.litresPer1000} litre/1000 litres of milk`,
           "Rate per litre of milk", "Total Incentive Amount",
           ...(posted ? ["Credit Note No."] : []),
         ]);
         t.rows.forEach(row => out.push([
-          row.sl, row.code, row.name, row.milkLitres, fmt2(row.incentiveLitres),
+          row.sl, row.code, row.name, agencyTypeLabel(row.agencyType), row.milkLitres, fmt2(row.incentiveLitres),
           r.ratePerLitre.toFixed(2), row.amount.toFixed(2),
           ...(posted ? [row.reversed ? `${row.voucherNo ?? ""} (reversed)` : (row.voucherNo ?? "")] : []),
         ]));
         out.push([
-          "", "", "TOTAL", t.totals.milkLitres, fmt2(t.totals.incentiveLitres),
+          "", "", "TOTAL", "", t.totals.milkLitres, fmt2(t.totals.incentiveLitres),
           r.ratePerLitre.toFixed(2), t.totals.amount.toFixed(2),
         ]);
       }
@@ -243,12 +253,7 @@ export default function LeakageIncentivePage() {
               <div className="w-44">
                 <F9SearchSelect
                   value={taluk}
-                  onChange={v => {
-                    const next = v ?? "";
-                    setTaluk(next);
-                    // Drop a picked agent who is not in the newly picked taluk.
-                    if (next && agent && !fullReport?.talukas.find(t => t.name === next)?.rows.some(r => r.dealerId === agent)) setAgent("");
-                  }}
+                  onChange={v => setTaluk(v ?? "")}
                   options={talukOptions}
                   allowAll
                   allLabel="All taluks"
@@ -257,15 +262,14 @@ export default function LeakageIncentivePage() {
               </div>
             </div>
             <div>
-              <label className="text-[11px] uppercase tracking-wide text-muted-foreground block mb-1">Agent</label>
-              <div className="w-56">
-                <F9SearchSelect
-                  value={agent}
-                  onChange={v => setAgent(v ?? "")}
-                  options={agentOptions}
-                  allowAll
-                  allLabel="All agents"
-                  placeholder={fullReport ? "All agents" : "Generate first"}
+              <label className="text-[11px] uppercase tracking-wide text-muted-foreground block mb-1">Agency Type</label>
+              <div className="w-64">
+                <F9SearchMultiSelect
+                  values={agencyTypes}
+                  onChange={setAgencyTypes}
+                  options={agencyTypeOptions}
+                  placeholder="All agency types"
+                  modalTitle="Select agency types"
                 />
               </div>
             </div>
@@ -301,7 +305,7 @@ export default function LeakageIncentivePage() {
             rows={[
               { label: "Period", value: fmtPeriod(from, to) },
               ...(rule ? [{ label: "Rule", value: ruleText(rule) }] : []),
-              ...(filtered ? [{ label: "Showing", value: `${talukLabel} · ${agentLabel}` }] : []),
+              ...(filtered ? [{ label: "Showing", value: `${talukLabel} · ${agencyLabel}` }] : []),
             ]}
           />
         }
@@ -310,7 +314,7 @@ export default function LeakageIncentivePage() {
           loading: isFetching && !report,
           pages,
           pageLabel,
-          emptyMessage: filtered ? "No agent matches the taluk / agent filter" : "No agent sales in this period",
+          emptyMessage: filtered ? "No agent matches the taluk / agency type filter" : "No agent sales in this period",
         }}
       />
 
@@ -329,7 +333,7 @@ export default function LeakageIncentivePage() {
       {dialog === "history" && (
         <HistoryDialog
           onClose={() => setDialog(null)}
-          onOpen={(r) => { setFrom(r.periodFrom); setTo(r.periodTo); setTaluk(""); setAgent(""); setGenerated(false); setDialog(null); }}
+          onOpen={(r) => { setFrom(r.periodFrom); setTo(r.periodTo); setTaluk(""); setAgencyTypes([]); setGenerated(false); setDialog(null); }}
         />
       )}
     </>
@@ -550,7 +554,7 @@ function PostDialog({ report, today, filtered, onClose, onDone }: {
           </p>
           {filtered && (
             <p className="text-[11.5px] text-warning">
-              The taluk / agent filter only changes what is shown. Posting credits every agent in the period, as above.
+              The taluk / agency type filter only changes what is shown. Posting credits every agent in the period, as above.
             </p>
           )}
         </div>

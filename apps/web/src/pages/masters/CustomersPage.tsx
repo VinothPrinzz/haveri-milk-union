@@ -18,6 +18,7 @@ import {
   getRateCategories, getOfficers, fetchCustomerVillages,
 } from "@/services/api";
 import { customerSchema, type CustomerFormData } from "@/lib/validations";
+import { AGENCY_TYPES, agencyTypeLabel } from "@/lib/agencyTypes";
 import { useSaveShortcut } from "@/lib/useKeyboardNav";
 import type { Customer } from "@/data/mockData";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
@@ -77,6 +78,7 @@ export default function CustomersPage({ tab = "list" }: Props) {
   const [search, setSearch]           = useState("");
   const [debouncedSearch, setDebSearch] = useState("");
   const [typeFilter, setTypeFilter]   = useState("All Types");
+  const [agencyFilter, setAgencyFilter] = useState("all");
   const [routeFilter, setRouteFilter] = useState<string | null>(null);
   const [zoneFilter, setZoneFilter]   = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -86,14 +88,15 @@ export default function CustomersPage({ tab = "list" }: Props) {
     return () => clearTimeout(t);
   }, [search]);
  
-  useEffect(() => { setPage(1); }, [typeFilter, routeFilter, zoneFilter, statusFilter, pageSize]);
+  useEffect(() => { setPage(1); }, [typeFilter, agencyFilter, routeFilter, zoneFilter, statusFilter, pageSize]);
  
   const pageQuery = useQuery({
-    queryKey: ["customers-page", { page, pageSize, debouncedSearch, typeFilter, routeFilter, zoneFilter, statusFilter }],
+    queryKey: ["customers-page", { page, pageSize, debouncedSearch, typeFilter, agencyFilter, routeFilter, zoneFilter, statusFilter }],
     queryFn: () => fetchCustomersPage({
       page, limit: pageSize,
       search:        debouncedSearch || undefined,
       customerType:  typeFilter !== "All Types" ? typeFilter : undefined,
+      agencyType:    agencyFilter !== "all" ? agencyFilter : undefined,
       routeId:       routeFilter ?? undefined,
       zoneId:        zoneFilter ?? undefined,
       ...statusParams(statusFilter),
@@ -296,6 +299,7 @@ export default function CustomersPage({ tab = "list" }: Props) {
         limit: 100,
         search:       debouncedSearch || undefined,
         customerType: typeFilter !== "All Types" ? typeFilter : undefined,
+        agencyType:   agencyFilter !== "all" ? agencyFilter : undefined,
         routeId:      routeFilter ?? undefined,
         zoneId:       zoneFilter ?? undefined,
         ...statusParams(statusFilter),
@@ -311,9 +315,9 @@ export default function CustomersPage({ tab = "list" }: Props) {
         rest.forEach((r) => allRows.push(...r.rows));
       }
 
-      const header = ["Code", "Name", "Type", "Routes", "Phone", "Pay Mode", "Taluka", "City / Village", "Agency Started", "Status"];
+      const header = ["Code", "Name", "Type", "Agency Type", "Routes", "Phone", "Pay Mode", "Taluka", "City / Village", "Agency Started", "Status"];
       const data = allRows.map((c: any) => [
-        c.code, c.name, c.type,
+        c.code, c.name, c.type, agencyTypeLabel(c.agencyType),
         (c.routes ?? []).map((r: any) => r.routeCode).join(" | "),
         c.phone, c.payMode, c.zoneName, c.village ?? "", fmtIsoDMY(c.agencyStartDate),
         c.status,
@@ -598,6 +602,15 @@ export default function CustomersPage({ tab = "list" }: Props) {
             <SelectContent>{TYPE_OPTIONS.map(t => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
+        <Field label="Agency Type">
+          <Select value={agencyFilter} onValueChange={setAgencyFilter}>
+            <SelectTrigger className="erp-input w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">All Agency Types</SelectItem>
+              {AGENCY_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
         <Field label="Route" hint="F9">
          <F9SearchSelect
            value={routeFilter}
@@ -641,6 +654,7 @@ export default function CustomersPage({ tab = "list" }: Props) {
                 <th style={{ width: 80 }}>Code</th>
                 <th>Name</th>
                 <th>Type</th>
+                <th>Agency Type</th>
                 <th>Route(s)</th>
                 <th style={{ width: 120 }}>Phone</th>
                 <th style={{ width: 70 }}>Pay</th>
@@ -652,13 +666,13 @@ export default function CustomersPage({ tab = "list" }: Props) {
                 {pageQuery.isLoading ? (
                   Array.from({ length: 8 }).map((_, i) => (
                     <tr key={`s${i}`}>
-                      {Array.from({ length: 7 }).map((_, j) => (
+                      {Array.from({ length: 8 }).map((_, j) => (
                         <td key={j}><div className="h-3.5 bg-muted/70 rounded-sm animate-pulse" /></td>
                       ))}
                     </tr>
                   ))
                 ) : pageRows.length === 0 ? (
-                  <tr><td colSpan={8} className="text-center py-8 text-muted-foreground">
+                  <tr><td colSpan={9} className="text-center py-8 text-muted-foreground">
                     No customers match the current filter.
                   </td></tr>
                 ) : pageRows.map((c: any) => (
@@ -666,6 +680,7 @@ export default function CustomersPage({ tab = "list" }: Props) {
                     <td className="font-mono text-[12px]">{c.code}</td>
                     <td className="font-medium">{c.name}</td>
                     <td><span className="text-[11px] px-1.5 py-0.5 rounded bg-secondary text-secondary-foreground">{c.type}</span></td>
+                    <td className="text-[12px]">{agencyTypeLabel(c.agencyType)}</td>
                     <td>
                       {c.routes && c.routes.length > 0 ? (
                         <div className="flex flex-col gap-0.5">
@@ -781,6 +796,7 @@ function CustomerViewDialog({
           <Row label="Email" value={(customer as any).email} />
           <Row label="GST" value={(customer as any).gstNumber || (customer as any).gst} />
           <Row label="Type" value={customer.type} />
+          <Row label="Agency Type" value={agencyTypeLabel((customer as any).agencyType)} />
           <Row label="Agency Started" value={fmtIsoDMY((customer as any).agencyStartDate)} />
           <Row label="Pay Mode" value={customer.payMode} />
           <Row label="Rate Category" value={customer.rateCategory} />
@@ -868,6 +884,7 @@ function CustomerFormBody({
       email: initial?.email ?? "",
       type: initial?.type ?? "Retail-Dealer",
       rateCategory: initial?.rateCategory ?? "Retail-Dealer",
+      agencyType: initial?.agencyType ?? "agent",
       payMode: initial?.payMode ?? "Cash",
       officerName: initial?.officerName ?? "",
       bank: initial?.bank ?? "",
@@ -991,6 +1008,14 @@ function CustomerFormBody({
             <SelectContent>
               {["Retail-Dealer","Credit Inst-MRP","Credit Inst-Dealer","Parlour-Dealer"].map(t =>
                 <SelectItem key={t} value={t}>{t}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field label="Agency Type" required>
+          <Select value={form.watch("agencyType")} onValueChange={v => form.setValue("agencyType", v as any)}>
+            <SelectTrigger className="erp-input"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {AGENCY_TYPES.map(t => <SelectItem key={t.value} value={t.value}>{t.label}</SelectItem>)}
             </SelectContent>
           </Select>
         </Field>

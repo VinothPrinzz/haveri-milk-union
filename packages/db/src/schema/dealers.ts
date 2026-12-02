@@ -88,6 +88,9 @@ export const dealers = pgTable(
     street:        text("street"),
     // City / village the customer trades in (migration 0080).
     village:       text("village"),
+    // Union's agency classification (0088), independent of customer_type:
+    // day_counter | agent | parlour | franchise | credit_institution | others.
+    agencyType:    text("agency_type").notNull().default("agent"),
     // Day the agency started — backfilled by 0080, editable in the master.
     agencyStartDate: date("agency_start_date").notNull().defaultNow(),
     lastIndentAt:  timestamp("last_indent_at", { withTimezone: true }),

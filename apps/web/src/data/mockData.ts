@@ -30,6 +30,7 @@ export interface Customer {
   street?: string;           // Marketing v1.4
   village?: string;          // City / Village (migration 0080)
   agencyStartDate?: string;  // YYYY-MM-DD (migration 0080)
+  agencyType?: string;       // lib/agencyTypes value (migration 0088)
   bank?: string;
   creditBalance?: number;    // wallet balance (kept as-is)
   lastIndentAt?: string | null;  // Marketing v1.4

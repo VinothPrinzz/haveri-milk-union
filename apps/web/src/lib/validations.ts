@@ -22,6 +22,10 @@ export const customerSchema = z.object({
     .enum(["Retail-Dealer", "Credit Inst-MRP", "Credit Inst-Dealer", "Parlour-Dealer"])
     .default("Retail-Dealer"),
   rateCategory: z.string().default("Retail-Dealer"),
+  // Union's agency classification (dealers.agency_type, lib/agencyTypes).
+  agencyType: z
+    .enum(["day_counter", "agent", "parlour", "franchise", "credit_institution", "others"])
+    .default("agent"),
   payMode: z.enum(["Cash", "Credit"]).default("Cash"),
   officerName: z.string().default(""),
   bank: z.string().default(""),

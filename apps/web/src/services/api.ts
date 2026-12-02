@@ -61,6 +61,7 @@ function normalizeCustomer(d: Record<string, unknown>) {
     street:      (d.street ?? "") as string,
     village:     (d.village ?? "") as string,
     agencyStartDate: String(d.agency_start_date ?? d.agencyStartDate ?? "").slice(0, 10),
+    agencyType:  (d.agency_type ?? d.agencyType ?? "agent") as string,
     pinCode:     (d.pin_code ?? d.pinCode ?? "") as string,
     lastIndentAt: (d.last_indent_at ?? d.lastIndentAt ?? null) as string | null,
 
@@ -438,6 +439,7 @@ export type DealerListParams = {
   limit?: number;          // backend max = 100
   search?: string;         // matches code | name | phone
   customerType?: string;   // dealers `customer_type`
+  agencyType?: string;     // dealers `agency_type` (0088)
   payMode?: string;        // 'Cash' | 'Credit'
   routeId?: string;
   zoneId?: string;
@@ -459,6 +461,7 @@ export const fetchCustomersPage = async (params: DealerListParams = {}) => {
     limit,
     ...(params.search       ? { search: params.search }             : {}),
     ...(params.customerType ? { customerType: params.customerType } : {}),
+    ...(params.agencyType   ? { agencyType: params.agencyType }     : {}),
     ...(params.payMode      ? { payMode: params.payMode }           : {}),
     ...(params.routeId      ? { routeId: params.routeId }           : {}),
     ...(params.zoneId       ? { zoneId: params.zoneId }             : {}),
@@ -497,6 +500,7 @@ export const createCustomer = async (body: Record<string, unknown>) => {
     street: body.street || undefined,
     village: body.village || undefined,
     agencyStartDate: body.agencyStartDate || undefined,
+    agencyType: body.agencyType || undefined,
     pinCode: body.pinCode || undefined,
     address: body.address || undefined,
     code: body.code,
@@ -521,6 +525,7 @@ export const updateCustomer = async (id: string, body: Record<string, unknown>) 
     // Always sent (blank clears it), like the GST no. below.
     village: body.village ?? "",
     agencyStartDate: body.agencyStartDate || undefined,
+    agencyType: body.agencyType || undefined,
     pinCode: body.pinCode || undefined,
     address: body.address || undefined,
     // Always sent (blank clears it) so removing a GST no. actually saves.
@@ -3217,6 +3222,8 @@ export interface LeakageIncentiveSettings {
 }
 export interface LeakageIncentiveRow {
   sl: number; dealerId: string; code: string; name: string; taluka: string;
+  /** dealers.agency_type (0088), the agent's current value. */
+  agencyType: string;
   milkLitres: number; incentiveLitres: number; amount: number;
   /** Only on a posted statement. */
   voucherNo?: string | null; reversed?: boolean;
