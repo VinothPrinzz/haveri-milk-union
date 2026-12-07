@@ -21,12 +21,4 @@ export function useCanRecordPayment(): boolean {
   return PAYMENT_RECORD_ROLES.has(user?.role ?? "");
 }
 
-// Finance-login-only actions (no super_admin): posting / reversing leakage
-// incentive credit notes, and editing / deleting a payment receipt.
-// Mirrors requireExactRole("accountant") on those API routes.
-export function useIsFinanceUser(): boolean {
-  const { user } = useAuth();
-  return user?.role === "accountant";
-}
-
 export const FINANCE_READ_ONLY_NOTE = "You have read-only access. Only Finance users can make changes here.";

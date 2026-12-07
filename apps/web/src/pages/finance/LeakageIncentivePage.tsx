@@ -38,7 +38,7 @@ import {
   postLeakageIncentiveRun, reverseLeakageIncentiveRun,
   type LeakageIncentiveReport, type LeakageIncentiveRow, type LeakageIncentiveRunSummary, type LeakageIncentiveSettings,
 } from "@/services/api";
-import { useCanEditFinance, useIsFinanceUser } from "@/lib/financeAccess";
+import { useCanEditFinance } from "@/lib/financeAccess";
 import { AGENCY_TYPES, agencyTypeLabel } from "@/lib/agencyTypes";
 
 // Edits: Finance and super_admin only (lib/financeAccess).
@@ -115,7 +115,6 @@ function previousMonth(iso: string): { from: string; to: string } {
 
 export default function LeakageIncentivePage() {
   const canEdit = useCanEditFinance();
-  const isFinance = useIsFinanceUser();
   const qc = useQueryClient();
 
   const today = todayIST();
@@ -246,7 +245,7 @@ export default function LeakageIncentivePage() {
     },
   }] : [];
 
-  const canPost = isFinance && generated && !!fullReport && pendingAmount > 0 && to <= today;
+  const canPost = canEdit && generated && !!fullReport && pendingAmount > 0 && to <= today;
 
   return (
     <>
@@ -305,7 +304,7 @@ export default function LeakageIncentivePage() {
                 <FilePlus2 className="h-3.5 w-3.5 mr-1.5" /> Post Credit Notes
               </Button>
             )}
-            {isFinance && !!fullReport?.runs.length && (
+            {canEdit && !!fullReport?.runs.length && (
               <Button size="sm" variant="outline" className="h-8 self-end text-destructive" onClick={() => setDialog("reverse")}>
                 <RotateCcw className="h-3.5 w-3.5 mr-1.5" /> Reverse Run
               </Button>

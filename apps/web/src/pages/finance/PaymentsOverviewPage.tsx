@@ -30,7 +30,7 @@ import {
 } from "@/services/api";
 import { todayIST } from "@/lib/istDate";
 import { useAuth } from "@/lib/auth";
-import { useCanRecordPayment, useIsFinanceUser } from "@/lib/financeAccess";
+import { useCanEditFinance, useCanRecordPayment } from "@/lib/financeAccess";
 
 // Record / edit / delete a receipt: Finance and super_admin only (see
 // lib/financeAccess; the API checks finance.manage and
@@ -92,8 +92,7 @@ export default function PaymentsOverviewPage() {
   const [editing, setEditing] = useState<PaymentRow | null>(null);
   const [deleting, setDeleting] = useState<PaymentRow | null>(null);
 
-  // Edit / Delete: Finance login only.
-  const canEdit = useIsFinanceUser();
+  const canEdit = useCanEditFinance();
   const canRecord = useCanRecordPayment();
 
   useEffect(() => { setPage(1); }, [search, dateFrom, dateTo, mode, dealerId]);

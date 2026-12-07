@@ -1404,8 +1404,8 @@ export async function financeRoutes(app: FastifyInstance) {
   // delete it and record it again.
   app.patch(
     "/api/v1/payments/:id",
-    // Editing / deleting a receipt is the Finance login's alone (not super_admin).
-    { preHandler: [adminAuth, requireExactRole("accountant")] },
+    // Editing / deleting a receipt: Finance and super_admin only.
+    { preHandler: [adminAuth, requireExactRole("super_admin", "accountant")] },
     async (request, reply) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
       const body = z.object({
@@ -1542,8 +1542,8 @@ export async function financeRoutes(app: FastifyInstance) {
   // and it has no reversal concept of its own.
   app.delete(
     "/api/v1/payments/:id",
-    // Editing / deleting a receipt is the Finance login's alone (not super_admin).
-    { preHandler: [adminAuth, requireExactRole("accountant")] },
+    // Editing / deleting a receipt: Finance and super_admin only.
+    { preHandler: [adminAuth, requireExactRole("super_admin", "accountant")] },
     async (request, reply) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
 
