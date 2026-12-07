@@ -1670,7 +1670,7 @@ export const fetchNotificationSettings = async () => {
 export const sendNotification = async (body: {
   title: string;
   message: string;
-  target?: { type: "all" | "dealer" | "zone"; id?: string };
+  target?: { type: "all" | "dealer" | "zone" | "route"; id?: string };
   channel?: "push" | "sms" | "email";
 }) => {
   const target = body.target ?? { type: "all" };
@@ -1693,7 +1693,7 @@ export const sendNotification = async (body: {
 export const sendDealerNotification = async (b: {
   title: string;
   message: string;
-  target?: { type: "all" | "dealer" | "zone"; id?: string };
+  target?: { type: "all" | "dealer" | "zone" | "route"; id?: string };
   channel?: "push" | "sms" | "email";
 }) => post("/notifications/send", b);
 

@@ -24,7 +24,6 @@ import { useMyOrders } from "../hooks/useOrders";
 import { useMyInvoices } from "../hooks/useInvoices";
 import { useDealerRoutes, useSwitchRoute } from "../hooks/useDealerRoutes";
 import ProfileFinanceCard from "../components/ProfileFinanceCard";
-import PaymentHistoryList from "../components/PaymentHistoryList";
 import BackButton from "../components/BackButton";
 import appConfig from "../../app.json";
 
@@ -33,9 +32,11 @@ const PRIVACY_POLICY_URL = "https://havemul.in/privacy";
 
 interface ProfileScreenProps {
   onBack: () => void;
+  /** Opens the Payment Statement screen (statement of account by period). */
+  onOpenStatement: () => void;
 }
 
-export default function ProfileScreen({ onBack }: ProfileScreenProps) {
+export default function ProfileScreen({ onBack, onOpenStatement }: ProfileScreenProps) {
   const insets = useSafeAreaInsets();
   const dealer = useAuthStore((s) => s.dealer);
   const patchDealer = useAuthStore((s) => s.patchDealer);
@@ -283,6 +284,14 @@ export default function ProfileScreen({ onBack }: ProfileScreenProps) {
               showArrow={false}
             />
             <ProfileItem
+              icon="📒"
+              tint="green"
+              title="Payment Statement"
+              sub="Bills, payments and balance · by month or dates"
+              onPress={onOpenStatement}
+              showArrow
+            />
+            <ProfileItem
               icon="🏢"
               tint="amber"
               title="GST Number"
@@ -342,20 +351,7 @@ export default function ProfileScreen({ onBack }: ProfileScreenProps) {
             />
           </View>
 
-          {/* Phase 4 — payment history */}
-          <Text style={{
-            fontSize: 12,
-            fontFamily: fonts.bold,
-            color: colors.mutedForeground,
-            textTransform: "uppercase",
-            letterSpacing: 0.5,
-            paddingHorizontal: 14,
-            paddingTop: 24,
-            paddingBottom: 8,
-          }}>
-            Payment history
-          </Text>
-          <PaymentHistoryList />
+          {/* Payment history moved to its own screen: Payment Statement. */}
 
           {/* Logout row */}
           <TouchableOpacity

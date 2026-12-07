@@ -7,6 +7,7 @@ import { adminAuth, requireRole } from "../middleware/admin-auth.js";
 import { hashPassword } from "../lib/auth.js";
 import { paginationSchema, paginationMeta, offsetFromPage } from "../lib/pagination.js";
 import { enqueuePushNotification } from "../lib/queue.js";
+import { sendDealerPush, type PushTarget } from "../lib/expo-push.js";
 
 export async function systemRoutes(app: FastifyInstance) {
   // ═══ ADMIN USERS ═══
@@ -291,7 +292,7 @@ export async function systemRoutes(app: FastifyInstance) {
         title: z.string().min(1),
         message: z.string().min(1),
         target: z.object({
-          type: z.enum(["all", "dealer", "zone"]).default("all"),
+          type: z.enum(["all", "dealer", "zone", "route"]).default("all"),
           id: z.string().uuid().optional(),
         }).optional(),
         channel: z.enum(["push", "sms", "email"]).default("push"),
@@ -299,6 +300,9 @@ export async function systemRoutes(app: FastifyInstance) {
       const body = schema.parse(request.body);
       const targetType = body.target?.type ?? "all";
       const targetId = body.target?.id ?? null;
+      if (targetType !== "all" && !targetId) {
+        return reply.status(400).send({ error: "Pick who to send it to" });
+      }
       const [logged] = await pgClient`
         INSERT INTO notifications_log (target_type, target_id, channel, title, message, status, sent_at)
         VALUES (${targetType}, ${targetId}::uuid, ${body.channel}::notif_channel,
@@ -306,8 +310,36 @@ export async function systemRoutes(app: FastifyInstance) {
         RETURNING id, created_at
       `;
       if (!logged) return reply.status(500).send({ error: "Failed to queue notification" });
+
+      // Push it to the phones now, so it pops up like any app notification
+      // rather than waiting for the dealer to open the bell. Every send is
+      // also kept in the app's bell list, whatever the channel.
+      let pushed: { tokens: number; accepted: number } | null = null;
+      if (body.channel === "push") {
+        try {
+          const target = (targetType === "all"
+            ? { type: "all" }
+            : { type: targetType, id: targetId! }) as PushTarget;
+          pushed = await sendDealerPush(target, {
+            title: body.title,
+            body: body.message,
+            data: { notificationId: String(logged.id) },
+          });
+          await pgClient`
+            UPDATE notifications_log
+               SET status = ${pushed.accepted > 0 ? "sent" : "queued"}::delivery_status
+             WHERE id = ${logged.id}::uuid`;
+        } catch (e: any) {
+          request.log.error({ err: e }, "dealer push failed");
+          await pgClient`
+            UPDATE notifications_log
+               SET status = 'failed'::delivery_status, error_message = ${String(e?.message ?? e).slice(0, 500)}
+             WHERE id = ${logged.id}::uuid`;
+        }
+      }
       return reply.status(200).send({
         message: "Notification queued for sending",
+        pushedTo: pushed?.accepted ?? 0,
         id: logged.id,
         targetType,
         targetId,

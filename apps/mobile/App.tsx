@@ -41,6 +41,8 @@ import NotificationsScreen from "./src/screens/NotificationsScreen";
 import ManageStandingIndentScreen from "./src/screens/ManageStandingIndentScreen";
 import IndentCheckoutScreen from "./src/screens/IndentCheckoutScreen";
 import PriceChartScreen from "./src/screens/PriceChartScreen";
+import PaymentStatementScreen from "./src/screens/PaymentStatementScreen";
+import NotificationPopup from "./src/components/NotificationPopup";
 
 /**
  * App.tsx — v2 navigation shell.
@@ -116,6 +118,19 @@ const queryClient = new QueryClient({
 // cached data can never surface under the next account (see auth.ts).
 setQueryCacheReset(() => queryClient.clear());
 
+// Lets the notification pop-up (mounted outside AppContent) open the
+// Notifications screen. AppContent points it at its own navigation.
+const nav = { openNotifications: () => {} };
+
+/** Pop-up for union notifications, mounted only while logged in. */
+function LoggedInNotificationPopup() {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const dealer = useAuthStore((s) => s.dealer);
+  if (!isAuthenticated || !dealer) return null;
+  // key: a new account remounts it, so push re-registers for that dealer.
+  return <NotificationPopup key={dealer.id} onOpenAll={() => nav.openNotifications()} />;
+}
+
 type Tab = "home" | "indent" | "orders" | "categories";
 type PushedScreen =
   | "splash"
@@ -129,7 +144,8 @@ type PushedScreen =
   | "notifications"
   | "manage-standing"
   | "indent-checkout"
-  | "price-chart";
+  | "price-chart"
+  | "payment-statement";
 
 function AppContent() {
   const insets = useSafeAreaInsets();
@@ -231,6 +247,7 @@ function AppContent() {
   const handleOpenNotifications = useCallback(() => {
     setScreen("notifications");
   }, []);
+  nav.openNotifications = handleOpenNotifications;
   const handleOpenProfile = useCallback(() => {
     setScreen("profile");
   }, []);
@@ -300,7 +317,16 @@ function AppContent() {
   }
 
   if (screen === "profile") {
-    return <ProfileScreen onBack={goToTabs} />;
+    return (
+      <ProfileScreen
+        onBack={goToTabs}
+        onOpenStatement={() => setScreen("payment-statement")}
+      />
+    );
+  }
+
+  if (screen === "payment-statement") {
+    return <PaymentStatementScreen onBack={() => setScreen("profile")} />;
   }
 
   if (screen === "price-chart") {
@@ -435,6 +461,7 @@ export default function App() {
       <QueryClientProvider client={queryClient}>
         <StatusBar style="dark" />
         <AppContent />
+        <LoggedInNotificationPopup />
       </QueryClientProvider>
     </SafeAreaProvider>
   );

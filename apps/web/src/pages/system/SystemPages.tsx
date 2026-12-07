@@ -27,6 +27,7 @@ import {
   sendDealerNotification,    
   fetchDealersLite,          
   fetchZones,
+  fetchRoutes,
 } from "@/services/api";
 
 // ═════════════════════════════════════════════════════════════════
@@ -356,7 +357,7 @@ export function DealerNotificationsPage() {
 
 function SendNotificationDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const qc = useQueryClient();
-  const [targetType, setTargetType] = useState<"all" | "dealer" | "zone">("all");
+  const [targetType, setTargetType] = useState<"all" | "dealer" | "zone" | "route">("all");
   const [targetId, setTargetId] = useState<string>("");
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
@@ -374,6 +375,12 @@ function SendNotificationDialog({ open, onOpenChange }: { open: boolean; onOpenC
     enabled: open && targetType === "zone",
   });
 
+  const { data: routes = [] } = useQuery({
+    queryKey: ["routes", "notify"],
+    queryFn: fetchRoutes,
+    enabled: open && targetType === "route",
+  });
+
   const send = useMutation({
     mutationFn: () => sendDealerNotification({
       title, 
@@ -381,8 +388,10 @@ function SendNotificationDialog({ open, onOpenChange }: { open: boolean; onOpenC
       channel,
       target: { type: targetType, id: targetType === "all" ? undefined : targetId },
     }),
-    onSuccess: () => {
-      toast.success("Notification queued");
+    onSuccess: (res: any) => {
+      toast.success(res?.pushedTo > 0
+        ? `Sent to ${res.pushedTo} phone${res.pushedTo === 1 ? "" : "s"}`
+        : "Saved: dealers will see it in the app (no phone registered for push yet)");
       qc.invalidateQueries({ queryKey: ["dealer-notifications"] });
       onOpenChange(false);
       setTitle(""); 
@@ -408,6 +417,7 @@ function SendNotificationDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 <SelectContent>
                   <SelectItem value="all">All Dealers</SelectItem>
                   <SelectItem value="zone">By Zone</SelectItem>
+                  <SelectItem value="route">By Route</SelectItem>
                   <SelectItem value="dealer">Specific Dealer</SelectItem>
                 </SelectContent>
               </Select>
@@ -433,6 +443,20 @@ function SendNotificationDialog({ open, onOpenChange }: { open: boolean; onOpenC
                 <SelectContent>
                   {(zones as any[]).map((z: any) => (
                     <SelectItem key={z.id} value={z.id}>{z.name}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
+
+          {targetType === "route" && (
+            <div>
+              <label className="text-[11px] uppercase tracking-wide text-muted-foreground block mb-1">Route</label>
+              <Select value={targetId} onValueChange={setTargetId}>
+                <SelectTrigger className="erp-input"><SelectValue placeholder="Select route" /></SelectTrigger>
+                <SelectContent>
+                  {(routes as any[]).map((r: any) => (
+                    <SelectItem key={r.id} value={r.id}>{r.code ? `${r.code}: ` : ""}{r.name}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>

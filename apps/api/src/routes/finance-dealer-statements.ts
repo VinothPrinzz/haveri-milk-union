@@ -58,6 +58,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { pgClient } from "../lib/db.js";
 import { adminAuth, requireRole } from "../middleware/admin-auth.js";
+import { dealerAuth } from "../middleware/dealer-auth.js";
 import { paginationSchema, paginationMeta, offsetFromPage } from "../lib/pagination.js";
 // `from` is compared in JS rather than handed to Postgres, so `isoDate` has to
 // reject a syntactically-valid-but-impossible value like 2026-13-99 that would
@@ -741,6 +742,43 @@ export async function financeDealerStatementsRoutes(app: FastifyInstance) {
       const stmt = await loadStatement(id, from, to);
       if (!stmt) return reply.status(404).send({ error: "Dealer not found" });
       return reply.send(stmt);
+    }
+  );
+
+  // ── GET /api/v1/dealer/statement (dealer app) ──
+  // The dealer's own statement of account for a period: the same figures
+  // Finance sees on Dealer Statements, minus who-modified-what. Default
+  // period is the current month. At most a year per request.
+  app.get(
+    "/api/v1/dealer/statement",
+    { preHandler: [dealerAuth] },
+    async (request, reply) => {
+      const q = periodSchema.parse(request.query);
+      const from = q.from ?? defaultFrom();
+      const to   = q.to ?? istToday();
+      const days = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+      if (days > 366) return reply.status(400).send({ error: "Pick a period of one year or less" });
+
+      const stmt = await loadStatement(request.dealer!.dealerId, from, to);
+      if (!stmt) return reply.status(404).send({ error: "Dealer not found" });
+      const d: any = stmt.dealer;
+      return reply.send({
+        dealer: { code: d.code, name: d.name, routeName: d.routeName },
+        period: stmt.period,
+        openingBalance: stmt.openingBalance,
+        totals: stmt.totals,
+        rows: stmt.rows.map((r) => ({
+          id: r.id,
+          date: r.voucherDate,
+          kind: r.kind,
+          voucherNo: r.voucherNo,
+          particulars: r.particulars,
+          type: r.type,
+          amount: r.amount,
+          mode: r.mode,
+          balanceAfter: r.balanceAfter,
+        })),
+      });
     }
   );
 

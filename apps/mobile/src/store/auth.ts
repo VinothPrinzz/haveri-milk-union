@@ -29,6 +29,7 @@ import {
 import { useCartStore } from "./cart";
 import { useTargetDateStore } from "./targetDate";
 import type { Dealer } from "../lib/types";
+import { unregisterPush } from "../lib/push";
 
 /**
  * Persist storage for this store. zustand's persist() defaults to
@@ -314,6 +315,9 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: async () => {
+        // Stop this phone receiving the account's notifications (needs the
+        // session still alive, so before the tokens go).
+        await unregisterPush();
         await clearTokens();
         // Drop every account-scoped client store (query cache, cart,
         // target date) so the next account starts clean.

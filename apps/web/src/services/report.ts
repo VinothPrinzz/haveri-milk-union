@@ -82,11 +82,13 @@ export interface RouteSheetAbstractItem {
   amount: number;
   pktPlus: number;
   pktMinus: number;
-  /** Dealer price before the latest revision in force on the sheet date (null: never revised). */
-  oldPrice?: number | null;
-  /** Dealer price on the sheet date. */
-  newPrice?: number | null;
-  /** When that revision took effect (YYYY-MM-DD). */
+  /** Rate billed on this row (line total ÷ qty, GST included). */
+  rate?: number | null;
+  /** "old" / "new" when the product went out at more than one rate that day; else null. */
+  rateLabel?: "old" | "new" | null;
+  /** Second (or later) rate row of the same product: crates sit on the first row. */
+  continued?: boolean;
+  /** When the revision behind a split took effect (YYYY-MM-DD). */
   revisedOn?: string | null;
 }
  

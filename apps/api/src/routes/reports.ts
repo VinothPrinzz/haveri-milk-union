@@ -419,7 +419,9 @@ export async function reportsRoutes(app: FastifyInstance) {
                o.payment_mode  AS payment_mode,
                dr.position     AS position,
                oi.product_id, oi.quantity::int AS qty,
-               oi.line_total::numeric AS amount
+               oi.line_total::numeric AS amount,
+               -- Rate billed (unit price + GST): splits the abstract by rate.
+               round(oi.unit_price * (1 + oi.gst_percent / 100), 2)::float8 AS rate
           FROM orders o
           JOIN dealers d      ON d.id = o.dealer_id
           -- Play Store demo route: a reviewer's test activity is not the union's
@@ -509,7 +511,33 @@ export async function reportsRoutes(app: FastifyInstance) {
         qtyByProduct: Map<string, number>;
       };
       const byRoute = new Map<string, Map<string, CustomerAgg>>();
-      const routeProductAgg = new Map<string, Map<string, { qty: number; amount: number }>>();
+      // byRate splits the same product by the rate it was actually billed at.
+      // Around a price revision a route carries orders at both the old and the
+      // new price; the abstract prints one row per rate so each quantity sits
+      // next to its own amount. The rate is the line's own unit price + GST
+      // when known (dealer lines); otherwise line total / qty, which can be a
+      // paisa off (lines round individually, lib/line-totals.ts), so a derived
+      // rate within 5 paise of one already seen joins it.
+      type ProductAgg = { qty: number; amount: number; byRate: Map<number, { qty: number; amount: number }> };
+      const routeProductAgg = new Map<string, Map<string, ProductAgg>>();
+      const addProductAgg = (rmap: Map<string, ProductAgg>, key: string, qty: number, amt: number, unitRate?: number | null) => {
+        const cur = rmap.get(key) ?? { qty: 0, amount: 0, byRate: new Map() };
+        cur.qty += qty;
+        cur.amount = round2(cur.amount + amt);
+        if (qty > 0) {
+          let rate = unitRate != null && Number.isFinite(unitRate) ? round2(unitRate) : round2(amt / qty);
+          if (!cur.byRate.has(rate)) {
+            for (const k of cur.byRate.keys()) {
+              if (Math.abs(k - rate) <= 0.05) { rate = k; break; }
+            }
+          }
+          const r = cur.byRate.get(rate) ?? { qty: 0, amount: 0 };
+          r.qty += qty;
+          r.amount = round2(r.amount + amt);
+          cur.byRate.set(rate, r);
+        }
+        rmap.set(key, cur);
+      };
 
       // The ADHOC page exists only on days when route-less goods actually went
       // out. It is appended after the real routes, so it prints last.
@@ -620,10 +648,7 @@ export async function reportsRoutes(app: FastifyInstance) {
         const amt = parseFloat(it.amount) || 0;
  
         const rmap = routeProductAgg.get(it.route_id)!;
-        const cur = rmap.get(it.product_id) ?? { qty: 0, amount: 0 };
-        cur.qty += qty;
-        cur.amount = round2(cur.amount + amt);
-        rmap.set(it.product_id, cur);
+        addProductAgg(rmap, it.product_id, qty, amt, it.rate);
  
         if (acrossIds.has(it.product_id)) {
           customer.acrossQty[it.product_id] = (customer.acrossQty[it.product_id] ?? 0) + qty;
@@ -682,10 +707,7 @@ export async function reportsRoutes(app: FastifyInstance) {
  
         const subKey = `${it.product_id}:sub`;
         const rmap = routeProductAgg.get(it.route_id)!;
-        const cur = rmap.get(subKey) ?? { qty: 0, amount: 0 };
-        cur.qty += qty;
-        cur.amount = round2(cur.amount + amt);
-        rmap.set(subKey, cur);
+        addProductAgg(rmap, subKey, qty, amt);
  
         // Subsidy lines never enter the across columns — always Others.
         customer.othersItems.push({
@@ -745,10 +767,7 @@ export async function reportsRoutes(app: FastifyInstance) {
 
         const key = isSub ? `${it.product_id}:sub` : it.product_id;
         const rmap = routeProductAgg.get(ADHOC_ROUTE_ID)!;
-        const cur = rmap.get(key) ?? { qty: 0, amount: 0 };
-        cur.qty += qty;
-        cur.amount = round2(cur.amount + amt);
-        rmap.set(key, cur);
+        addProductAgg(rmap, key, qty, amt);
 
         if (!isSub && acrossIds.has(it.product_id)) {
           customer.acrossQty[it.product_id] = (customer.acrossQty[it.product_id] ?? 0) + qty;
@@ -888,25 +907,59 @@ export async function reportsRoutes(app: FastifyInstance) {
           const basePos = isSubProduct
             ? -1_000_000 + meta.sortOrder
             : meta.abstractPosition > 0 ? meta.abstractPosition : 1000 + meta.sortOrder;
-          abstractItems.push({
-            productId:    key,
-            alias:        isSub ? `${meta.alias} (Sub)` : meta.alias,
-            sortOrder:    isSub ? basePos + 0.5 : basePos,
-            packetsCrate: pc,
-            packSize:     meta.packSize,
-            unit:         meta.unit,
-            category:     meta.category,
-            crates,
-            packets:      agg.qty,
-            kgLtr:        round2(agg.qty * meta.packSize),
-            amount:       agg.amount,
-            pktPlus,
-            pktMinus,
-            // Old / new dealer price (see 2b). Not for "(Sub)" lines, which
-            // are billed at the subsidy rate.
-            oldPrice:  isSub ? null : priceRevision.get(realPid)?.oldPrice ?? null,
-            newPrice:  isSub ? null : priceRevision.get(realPid)?.newPrice ?? currentPrice.get(realPid) ?? null,
-            revisedOn: isSub ? null : priceRevision.get(realPid)?.revisedOn ?? null,
+          // Old rate / new rate. Around a price revision the same product goes
+          // out at the old price (indents placed before it) and the new one.
+          // The quantity billed at the revision's OLD price (see 2b) gets its
+          // own row, ahead of the rest, so each quantity sits next to its own
+          // amount. Only the old price splits a row: a product can also go out
+          // at MRP to credit institutions on the same route, and that is not
+          // an old rate, so it stays in the main row as before.
+          // Crates are loaded per product, so the crate split stays on the
+          // product's first row only.
+          const rev = isSub ? undefined : priceRevision.get(realPid);
+          const priceToday = isSub ? null : rev?.newPrice ?? currentPrice.get(realPid) ?? null;
+          const atOld = { qty: 0, amount: 0 };
+          const atRest = { qty: 0, amount: 0 };
+          for (const [r, v] of agg.byRate) {
+            const bucket = rev && Math.abs(r - rev.oldPrice) <= 0.05 ? atOld : atRest;
+            bucket.qty += v.qty;
+            bucket.amount = round2(bucket.amount + v.amount);
+          }
+          // Rows: [label, rate, qty, amount]. byRate only holds lines with a
+          // quantity, so fall back to the product total when it is empty.
+          const parts: Array<{ label: "old" | "new" | null; rate: number | null; qty: number; amount: number }> = [];
+          if (atOld.qty !== 0) parts.push({ label: "old", rate: rev!.oldPrice, ...atOld });
+          if (atRest.qty !== 0 || parts.length === 0) {
+            const rest = atRest.qty !== 0 ? atRest : { qty: agg.qty, amount: agg.amount };
+            parts.push({
+              label: parts.length > 0 ? "new" : null,
+              rate: priceToday ?? (rest.qty ? round2(rest.amount / rest.qty) : null),
+              ...rest,
+            });
+          }
+          parts.forEach((part, idx) => {
+            abstractItems.push({
+              productId:    idx === 0 ? key : `${key}:new`,
+              alias:        isSub ? `${meta.alias} (Sub)` : meta.alias,
+              sortOrder:    (isSub ? basePos + 0.5 : basePos) + idx * 0.01,
+              packetsCrate: pc,
+              packSize:     meta.packSize,
+              unit:         meta.unit,
+              category:     meta.category,
+              crates:       idx === 0 ? crates : 0,
+              packets:      part.qty,
+              kgLtr:        round2(part.qty * meta.packSize),
+              amount:       part.amount,
+              pktPlus:      idx === 0 ? pktPlus : 0,
+              pktMinus:     idx === 0 ? pktMinus : 0,
+              // Dealer price (GST included) of this row.
+              rate:         part.rate,
+              // "old" / "new" only when some of it went out at the old price.
+              rateLabel:    part.label,
+              // Second row of a split product: crates sit on the first.
+              continued:    idx > 0,
+              revisedOn:    part.label ? rev?.revisedOn ?? null : null,
+            });
           });
         }
         abstractItems.sort((a, b) => a.sortOrder - b.sortOrder);

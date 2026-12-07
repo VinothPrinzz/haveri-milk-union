@@ -583,11 +583,10 @@ function AbstractPage({
 
       <table className="report-ledger compact rs-ledger rs-abstract-table">
         <colgroup>
-          <col style={{ width: "24%" }} />
+          <col style={{ width: "33%" }} />
           <col style={{ width: "9%" }} />
           <col style={{ width: "9%" }} />
           <col style={{ width: "11%" }} />
-          <col style={{ width: "9%" }} />
           <col style={{ width: "9%" }} />
           <col style={{ width: "15%" }} />
           <col style={{ width: "7%" }} />
@@ -599,8 +598,7 @@ function AbstractPage({
             <th className="num">Crates / Boxes</th>
             <th className="num">Qty (Pkts)</th>
             <th className="num">Qty (Kg/Ltr)</th>
-            <th className="num" title="Dealer price before the latest price revision">Old Price</th>
-            <th className="num" title="Dealer price on this date">New Price</th>
+            <th className="num" title="Rate billed (GST included)">Rate</th>
             <th className="num">Amount</th>
             <th className="num">Pkt (+)</th>
             <th className="num">Pkt (−)</th>
@@ -611,13 +609,15 @@ function AbstractPage({
             const kgLtrCorrect = computeKgLtr(i.packets, i.packSize, i.unit);
             return (
               <tr key={i.productId}>
-                <td>{i.alias}</td>
-                <td className="num">{fmtNum(i.crates)}</td>
+                <td>
+                  {i.alias}
+                  {i.rateLabel && <em className="text-[9.5px]"> ({i.rateLabel === "old" ? "old rate" : "new rate"})</em>}
+                </td>
+                <td className="num">{i.continued ? "" : fmtNum(i.crates)}</td>
                 <td className="num">{fmtNum(i.packets)}</td>
                 <td className="num">{kgLtrCorrect.toFixed(2)}</td>
-                <td className="num">{i.oldPrice != null ? fmtPrice(i.oldPrice) : ""}</td>
                 <td className="num" title={i.revisedOn ? `Revised from ${fmtDMYShort(i.revisedOn)}` : undefined}>
-                  {i.newPrice != null ? fmtPrice(i.newPrice) : ""}
+                  {i.rate != null ? fmtPrice(i.rate) : ""}
                 </td>
                 <td className="num">{fmtINR(i.amount)}</td>
                 <td className="num">{i.pktPlus > 0 ? fmtNum(i.pktPlus) : ""}</td>
@@ -631,7 +631,6 @@ function AbstractPage({
             <td className="num">{fmtNum(t.packets)}</td>
             <td className="num">{totalKgLtr.toFixed(2)}</td>
             <td className="num" />
-            <td className="num" />
             <td className="num">{fmtINR(t.amount)}</td>
             <td className="num">{t.pktPlus > 0 ? fmtNum(t.pktPlus) : ""}</td>
             <td className="num">{t.pktMinus > 0 ? fmtNum(t.pktMinus) : ""}</td>
@@ -639,11 +638,11 @@ function AbstractPage({
         </tbody>
       </table>
 
-      {items.some(i => i.oldPrice != null) && (
+      {items.some(i => i.rateLabel && i.revisedOn) && (
         <p className="text-[9.5px] mt-1">
-          Old Price = dealer price before the latest revision; New Price = dealer price on this date.
-          Revised: {items.filter(i => i.oldPrice != null && i.revisedOn)
-            .map(i => `${i.alias} from ${fmtDMYShort(i.revisedOn!)}`).join(", ")}.
+          Old rate = quantity billed at the price before the revision (indented before it); new rate = billed at the revised price.
+          Revised: {Array.from(new Map(items.filter(i => i.rateLabel && i.revisedOn)
+            .map(i => [i.alias, `${i.alias} from ${fmtDMYShort(i.revisedOn!)}`])).values()).join(", ")}.
         </p>
       )}
 

@@ -13,7 +13,7 @@ export interface DealerNotification {
 
 export const notificationsKey = ["dealer", "notifications"] as const;
 
-export function useNotifications() {
+export function useNotifications(opts: { poll?: boolean } = {}) {
   return useQuery({
     queryKey: notificationsKey,
     queryFn: async () => {
@@ -24,6 +24,9 @@ export function useNotifications() {
     },
     staleTime: 30_000,
     refetchOnWindowFocus: true,
+    // The in-app pop-up polls, so a notification shows within a minute even
+    // on a phone that never registered for push.
+    refetchInterval: opts.poll ? 60_000 : false,
   });
 }
 

@@ -36,7 +36,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { pgClient } from "../lib/db.js";
-import { adminAuth, requireRole } from "../middleware/admin-auth.js";
+import { adminAuth, requireExactRole, requireRole } from "../middleware/admin-auth.js";
 import { isoDate, istToday } from "../lib/ist-date.js";
 import {
   postLedgerAdjustment, reverseLedgerAdjustment, nextVoucherSeq, formatVoucherNo,
@@ -432,7 +432,9 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
   // already in a posted run for an overlapping period is refused.
   app.post(
     "/api/v1/finance/leakage-incentive/runs",
-    { preHandler: [adminAuth, requireRole("finance.manage")] },
+    // Posting (and reversing) incentive credit notes is the Finance login's
+    // alone: not even super_admin, per the union's instruction.
+    { preHandler: [adminAuth, requireExactRole("accountant")] },
     async (request, reply) => {
       const body = z.object({
         from: isoDate,
@@ -585,7 +587,7 @@ export async function financeLeakageIncentiveRoutes(app: FastifyInstance) {
   // ── POST runs/:id/reverse — reverse every credit note in the run ──
   app.post(
     "/api/v1/finance/leakage-incentive/runs/:id/reverse",
-    { preHandler: [adminAuth, requireRole("finance.manage")] },
+    { preHandler: [adminAuth, requireExactRole("accountant")] },
     async (request, reply) => {
       const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
       const body = z.object({ reasonText: z.string().min(5, "Reason text is required") }).parse(request.body);

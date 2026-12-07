@@ -68,6 +68,8 @@ export const dealers = pgTable(
       .notNull()
       .default("0"),
     fcmToken: text("fcm_token"),
+    // Expo push token of the dealer's phone (migration 0090).
+    expoPushToken: text("expo_push_token"),
     languagePreference: text("language_preference")
       .notNull()
       .default("en"),
